@@ -20,6 +20,23 @@ from PySide6.QtWidgets import (
 from guideit_master.psstore.repositories.catalog_repo import ScriptRecord
 
 
+def _clear_layout(layout) -> None:
+    """Recursively remove and schedule deletion for all widgets and sub-layouts."""
+    while layout.count():
+        item = layout.takeAt(0)
+        if item is None:
+            continue
+        widget = item.widget()
+        if widget is not None:
+            widget.hide()
+            widget.setParent(None)
+            widget.deleteLater()
+        child_layout = item.layout()
+        if child_layout is not None:
+            _clear_layout(child_layout)
+            child_layout.deleteLater()
+
+
 class ParameterFormWidget(QFrame):
     values_changed = Signal(dict)
 
@@ -33,7 +50,7 @@ class ParameterFormWidget(QFrame):
     def _init_ui(self) -> None:
         self.main_layout = QVBoxLayout(self)
         self.main_layout.setContentsMargins(0, 0, 0, 0)
-        self.main_layout.setSpacing(8)
+        self.main_layout.setSpacing(6)
 
         header_layout = QHBoxLayout()
         title = QLabel("SCRIPT PARAMETERS")
@@ -51,7 +68,7 @@ class ParameterFormWidget(QFrame):
         self.form_container = QWidget()
         self.form_layout = QVBoxLayout(self.form_container)
         self.form_layout.setContentsMargins(0, 0, 0, 0)
-        self.form_layout.setSpacing(8)
+        self.form_layout.setSpacing(5)
         self.main_layout.addWidget(self.form_container)
 
     def load_script(self, script: ScriptRecord) -> None:
@@ -59,11 +76,7 @@ class ParameterFormWidget(QFrame):
         self._param_definitions = script.params or []
         self._input_widgets.clear()
 
-        while self.form_layout.count():
-            item = self.form_layout.takeAt(0)
-            widget = item.widget()
-            if widget:
-                widget.deleteLater()
+        _clear_layout(self.form_layout)
 
         if not self._param_definitions:
             no_params_label = QLabel("No configurable parameters. Script runs with default configuration.")
@@ -80,8 +93,10 @@ class ParameterFormWidget(QFrame):
             default_val = param.get("default")
 
             row_layout = QHBoxLayout()
+            row_layout.setContentsMargins(0, 0, 0, 0)
+            row_layout.setSpacing(8)
             label = QLabel(f"${name}:")
-            label.setMinimumWidth(110)
+            label.setMinimumWidth(140)
             label.setStyleSheet("font-weight: 500; color: #d1d5db;")
             row_layout.addWidget(label)
 
@@ -90,15 +105,18 @@ class ParameterFormWidget(QFrame):
                 widget.setChecked(bool(default_val))
                 widget.stateChanged.connect(self._emit_change)
                 row_layout.addWidget(widget)
-                row_layout.addStretch()
+                row_layout.addStretch(1)
             elif param_type in ("int", "integer"):
                 widget = QSpinBox()
                 min_val = param.get("min", 0)
                 max_val = param.get("max", 999999)
                 widget.setRange(int(min_val), int(max_val))
                 widget.setValue(int(default_val) if default_val is not None else 0)
+                widget.setMinimumWidth(96)
+                widget.setMaximumWidth(136)
                 widget.valueChanged.connect(self._emit_change)
-                row_layout.addWidget(widget, 1)
+                row_layout.addWidget(widget)
+                row_layout.addStretch(1)
             else:
                 widget = QLineEdit()
                 widget.setText(str(default_val) if default_val is not None else "")

@@ -204,16 +204,25 @@ class ButtonFx(QObject):
         self._tick()
 
     def eventFilter(self, obj: QObject, event: QEvent) -> bool:  # noqa: N802
+        if not shiboken6.isValid(self._button):
+            self._timer.stop()
+            return False
         etype = event.type()
         if etype == QEvent.Type.Enter:
             self.set_hovered(True)
-        elif etype in (QEvent.Type.Leave, QEvent.Type.Hide):
+        elif etype == QEvent.Type.Leave:
             self.set_hovered(False)
+        elif etype in (QEvent.Type.Hide, QEvent.Type.Destroy):
+            self._hovered = False
+            self._timer.stop()
+            self._remove_effect()
+            if shiboken6.isValid(self._overlay):
+                self._overlay.hide()
         elif etype == QEvent.Type.EnabledChange and not self._button.isEnabled():
             self.set_hovered(False)
         elif etype == QEvent.Type.MouseButtonPress and event.button() == Qt.MouseButton.LeftButton:
             self.trigger_click(event.position())
-        elif etype == QEvent.Type.Resize:
+        elif etype == QEvent.Type.Resize and shiboken6.isValid(self._overlay):
             self._overlay.setGeometry(self._button.rect())
         return False
 

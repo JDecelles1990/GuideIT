@@ -6,7 +6,8 @@ import logging
 from pathlib import Path
 from typing import Any, Callable
 
-from PySide6.QtCore import QEvent, QPoint, Qt, QTimer
+import shiboken6
+from PySide6.QtCore import QEvent, QObject, QPoint, Qt, QTimer
 from PySide6.QtGui import QAction, QColor, QFont, QIcon, QKeySequence, QPainter, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
@@ -14,6 +15,7 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
+    QLayout,
     QLineEdit,
     QListWidget,
     QListWidgetItem,
@@ -46,6 +48,7 @@ from guideit_master.services.cross_link_service import CrossLinkService, coerce_
 from guideit_master.services.unified_search import UnifiedSearchResponse, search_all
 from guideit_master.services.user_state_service import UserStateService
 from guideit_master.ui.backdrop_fx import install_backdrop_fx
+from guideit_master.ui.custom_title_bar import CustomTitleBar
 from guideit_master.ui.effects import GlowItemDelegate, install_item_view_glow_recursive
 from guideit_master.ui.neon_fx import FX_MODE_META, SCRIPTS_PALETTE, NeonFxClock
 
@@ -54,6 +57,62 @@ logger = logging.getLogger(__name__)
 MODE_PLAYBOOKS = 0
 MODE_SCRIPTS = 1
 MODE_SPLIT = 2
+EDGE_RESIZE_MARGIN = 5
+
+
+def _cursor_for_edges(edges: Qt.Edge) -> Qt.CursorShape | None:
+    top = bool(edges & Qt.Edge.TopEdge)
+    bottom = bool(edges & Qt.Edge.BottomEdge)
+    left = bool(edges & Qt.Edge.LeftEdge)
+    right = bool(edges & Qt.Edge.RightEdge)
+    if (left and top) or (right and bottom):
+        return Qt.CursorShape.SizeFDiagCursor
+    if (right and top) or (left and bottom):
+        return Qt.CursorShape.SizeBDiagCursor
+    if left or right:
+        return Qt.CursorShape.SizeHorCursor
+    if top or bottom:
+        return Qt.CursorShape.SizeVerCursor
+    return None
+
+
+class _FramelessEdgeResizer(QObject):
+    """Handles 5px perimeter cursor feedback and native startSystemResize for frameless window."""
+
+    def __init__(self, window: "UnifiedShellWindow") -> None:
+        super().__init__(window)
+        self._window = window
+        self._active_cursor = False
+
+    def eventFilter(self, obj: QObject, event: QEvent) -> bool:  # noqa: N802
+        if not shiboken6.isValid(self._window) or not self._window.isVisible():
+            return False
+        if not isinstance(obj, QWidget):
+            return False
+        if obj is not self._window and not self._window.isAncestorOf(obj):
+            return False
+
+        etype = event.type()
+        if etype in (QEvent.Type.MouseMove, QEvent.Type.HoverMove):
+            if hasattr(event, "globalPosition"):
+                local = self._window.mapFromGlobal(event.globalPosition().toPoint())
+                edges = self._window._hit_test_resize_edges(local)
+                shape = _cursor_for_edges(edges)
+                if shape is not None:
+                    self._window.setCursor(shape)
+                    self._active_cursor = True
+                elif self._active_cursor:
+                    self._window.unsetCursor()
+                    self._active_cursor = False
+        elif etype == QEvent.Type.MouseButtonPress and event.button() == Qt.MouseButton.LeftButton:
+            if hasattr(event, "globalPosition"):
+                local = self._window.mapFromGlobal(event.globalPosition().toPoint())
+                edges = self._window._hit_test_resize_edges(local)
+                if edges:
+                    handle = self._window.windowHandle()
+                    if handle is not None and handle.startSystemResize(edges):
+                        return True
+        return False
 
 
 class UnifiedShellWindow(QMainWindow):
@@ -77,6 +136,13 @@ class UnifiedShellWindow(QMainWindow):
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle("GuideIT Master — Unified MSP Knowledge & Script Workstation")
+        self.setWindowFlags(
+            Qt.WindowType.Window
+            | Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.WindowMinMaxButtonsHint
+            | Qt.WindowType.WindowSystemMenuHint
+        )
+        self.setMenuBar(None)
         screen = QApplication.primaryScreen()
         if screen is not None:
             avail = screen.availableGeometry()
@@ -86,6 +152,7 @@ class UnifiedShellWindow(QMainWindow):
             )
         else:
             self.resize(1400, 860)
+        self._clamp_to_available_geometry()
 
         self.app_icon = self._create_app_icon()
         self.setWindowIcon(self.app_icon)
@@ -144,12 +211,27 @@ class UnifiedShellWindow(QMainWindow):
                 delegate.set_neon_theme(SCRIPTS_PALETTE, self.neon_clock)
         install_backdrop_fx(self)
 
+        self._edge_resizer = _FramelessEdgeResizer(self)
+        app = QApplication.instance()
+        if app is not None:
+            app.installEventFilter(self._edge_resizer)
+
     def _init_ui(self) -> None:
         central = QWidget(self)
         central.setObjectName("CentralBackdrop")
         central_layout = QVBoxLayout(central)
-        central_layout.setContentsMargins(8, 8, 8, 6)
-        central_layout.setSpacing(8)
+        central_layout.setContentsMargins(8, 6, 8, 6)
+        central_layout.setSpacing(6)
+        central_layout.setSizeConstraint(QLayout.SizeConstraint.SetNoConstraint)
+        self.setMinimumSize(640, 480)
+
+        # Frameless cyber-aurora title bar mounted once above all modes
+        self.title_bar = CustomTitleBar(neon_clock=self.neon_clock, parent=central)
+        self.title_bar.mode_requested.connect(self.set_mode)
+        self.title_bar.minimize_requested.connect(self.showMinimized)
+        self.title_bar.maximize_restore_requested.connect(self.toggle_maximize_restore)
+        self.title_bar.close_requested.connect(self.close)
+        central_layout.addWidget(self.title_bar)
 
         # Top unified shell navigation header
         self.shell_header = QFrame(central)
@@ -292,6 +374,7 @@ class UnifiedShellWindow(QMainWindow):
         self.setCentralWidget(central)
 
         self.status_bar = QStatusBar(self)
+        self.status_bar.setSizeGripEnabled(True)
         self.setStatusBar(self.status_bar)
         self.index_status_label = QLabel("", self)
         self.index_status_label.setStyleSheet(
@@ -571,6 +654,8 @@ class UnifiedShellWindow(QMainWindow):
             half = max(480, self.width() // 2)
             self.mode_splitter.setSizes([half, half])
             self.status_bar.showMessage("View mode: Split View (Playbook + Script Runner)", 2500)
+        if hasattr(self, "title_bar"):
+            self.title_bar.set_active_mode(mode)
 
     def _toggle_active_sidebar(self) -> None:
         if self._current_mode == MODE_PLAYBOOKS:
@@ -905,16 +990,73 @@ class UnifiedShellWindow(QMainWindow):
         self._update_fx_mode_button()
         self.status_bar.showMessage(f"Neon FX: {new_mode.title()}", 2000)
 
+    def _hit_test_resize_edges(self, local_pos: QPoint) -> Qt.Edge:
+        """Return active resize Qt.Edge flags within EDGE_RESIZE_MARGIN px of outer border."""
+        if self.isMaximized() or self.isFullScreen():
+            return Qt.Edge(0)
+        rect = self.rect()
+        if not rect.contains(local_pos):
+            return Qt.Edge(0)
+        margin = EDGE_RESIZE_MARGIN
+        edges = Qt.Edge(0)
+        if local_pos.x() <= rect.left() + margin:
+            edges |= Qt.Edge.LeftEdge
+        elif local_pos.x() >= rect.right() - margin:
+            edges |= Qt.Edge.RightEdge
+        if local_pos.y() <= rect.top() + margin:
+            edges |= Qt.Edge.TopEdge
+        elif local_pos.y() >= rect.bottom() - margin:
+            edges |= Qt.Edge.BottomEdge
+        return edges
+
+    def _clamp_to_available_geometry(self) -> None:
+        """Clamp window geometry to the active screen's availableGeometry (taskbar-safe)."""
+        screen = self.screen() or QApplication.primaryScreen()
+        if screen is None:
+            return
+        avail = screen.availableGeometry()
+        if not avail.isValid():
+            return
+        if self.isMaximized():
+            if self.geometry() != avail:
+                self.setGeometry(avail)
+            return
+        cur = self.geometry()
+        new_w = min(cur.width(), avail.width())
+        new_h = min(cur.height(), avail.height())
+        new_x = max(avail.left(), min(cur.x(), avail.right() - new_w + 1))
+        new_y = max(avail.top(), min(cur.y(), avail.bottom() - new_h + 1))
+        if (new_x, new_y, new_w, new_h) != (cur.x(), cur.y(), cur.width(), cur.height()):
+            self.setGeometry(new_x, new_y, new_w, new_h)
+
+    def toggle_maximize_restore(self) -> None:
+        """Toggle between normal and maximized states while respecting available screen area."""
+        if self.isMaximized():
+            self.showNormal()
+            self._clamp_to_available_geometry()
+        else:
+            self.showMaximized()
+            self._clamp_to_available_geometry()
+        if hasattr(self, "title_bar"):
+            self.title_bar.set_maximized(self.isMaximized())
+
     def hideEvent(self, event) -> None:  # noqa: N802
         self.neon_clock.set_paused(True)
         super().hideEvent(event)
 
     def showEvent(self, event) -> None:  # noqa: N802
         super().showEvent(event)
+        self._clamp_to_available_geometry()
+        if hasattr(self, "title_bar"):
+            self.title_bar.set_maximized(self.isMaximized())
         self.neon_clock.set_paused(self.isMinimized())
 
     def changeEvent(self, event) -> None:  # noqa: N802
         if event.type() == QEvent.Type.WindowStateChange:
+            if self.isMaximized():
+                self._clamp_to_available_geometry()
+            if hasattr(self, "title_bar"):
+                self.title_bar.set_maximized(self.isMaximized())
             self.neon_clock.set_paused(self.isMinimized() or self.isHidden())
         super().changeEvent(event)
 
@@ -1034,6 +1176,9 @@ class UnifiedShellWindow(QMainWindow):
             or not self.tray_icon.isVisible()
         ):
             self.neon_clock.set_paused(True)
+            app = QApplication.instance()
+            if app is not None and hasattr(self, "_edge_resizer"):
+                app.removeEventFilter(self._edge_resizer)
             self.playbooks_workspace.shutdown_workers()
             self.hotkey_manager.unregister()
             event.accept()
@@ -1055,11 +1200,13 @@ class UnifiedShellWindow(QMainWindow):
         """Completely terminates the application and unregisters global hotkeys."""
         self._force_quit = True
         self.neon_clock.set_paused(True)
+        app = QApplication.instance()
+        if app is not None and hasattr(self, "_edge_resizer"):
+            app.removeEventFilter(self._edge_resizer)
         self.playbooks_workspace.shutdown_workers()
         self.hotkey_manager.unregister()
         if hasattr(self, "tray_icon"):
             self.tray_icon.hide()
         self.close()
-        app = QApplication.instance()
         if app:
             app.quit()

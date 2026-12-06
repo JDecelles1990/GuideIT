@@ -817,4 +817,45 @@ QListWidget#OmniboxResultsList::item:selected {
     background-color: rgba(37, 99, 235, 0.55);
     color: #FFFFFF;
 }
+
+QTableWidget#EvidenceTable QHeaderView::section {
+    padding: 3px 8px;
+    font-size: 12px;
+}
+QTableWidget#EvidenceTable::item {
+    padding: 4px 8px;
+}
+
+/* Frameless CustomTitleBar Controls */
+QPushButton#TitleBarModeBtn {
+    background-color: rgba(15, 23, 42, 0.45);
+    border: 1px solid rgba(148, 163, 184, 0.18);
+    border-radius: 6px;
+    padding: 0px;
+    font-size: 13px;
+}
+QPushButton#TitleBarModeBtn:hover {
+    background-color: rgba(56, 189, 248, 0.20);
+    border-color: rgba(0, 245, 255, 0.55);
+}
+QPushButton#TitleBarModeBtn:checked {
+    background-color: rgba(59, 130, 246, 0.35);
+    border: 1px solid #00F5FF;
+}
+QPushButton#TitleBarControlBtn, QPushButton#TitleBarCloseBtn {
+    background-color: transparent;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    padding: 0px;
+    font-size: 12px;
+}
+QPushButton#TitleBarControlBtn:hover {
+    background-color: rgba(148, 163, 184, 0.22);
+    border-color: rgba(148, 163, 184, 0.35);
+}
+QPushButton#TitleBarCloseBtn:hover {
+    background-color: rgba(239, 68, 68, 0.85);
+    border-color: #F87171;
+    color: #FFFFFF;
+}
 """

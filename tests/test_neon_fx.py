@@ -6,10 +6,11 @@ import json
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QPointF, Qt
-from PySide6.QtGui import QMouseEvent
+from PySide6.QtGui import QEnterEvent, QMouseEvent
 from PySide6.QtWidgets import QPushButton, QVBoxLayout
 
 from guideit_master.services.user_state_service import UserStateService
+from guideit_master.ui.effects import install_button_fx
 from guideit_master.ui.neon_fx import (
     PLAYBOOKS_PALETTE,
     SCRIPTS_PALETTE,
@@ -240,3 +241,85 @@ def test_split_view_scrollbars_and_workspace_palettes(shell_window_factory, qapp
     win.set_mode(MODE_SCRIPTS)
     qapp.processEvents()
     assert not any(sb.is_split_active for sb in left_scrollbars)
+
+
+def test_playbook_viewer_related_and_back_click_with_button_fx_and_live_clock(
+    shell_window_factory, tmp_path: Path, monkeypatch, qapp
+) -> None:
+    monkeypatch.setenv("GUIDEIT_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.delenv("QT_QPA_PLATFORM", raising=False)
+    monkeypatch.setenv("GUIDEIT_DISABLE_FX", "0")
+
+    install_button_fx(qapp)
+    win = shell_window_factory(initial_mode=MODE_PLAYBOOKS)
+    win.show()
+    qapp.processEvents()
+
+    pb = win.playbooks_workspace
+    pb.navigate_to_playbook("id-005")
+    qapp.processEvents()
+    assert pb.viewer.current_playbook_id == "id-005"
+
+    # Click related playbook pill while ButtonFx + live NeonFxClock are active
+    rel_btn = pb.viewer.related_buttons["srv-012"]
+    c1 = QPointF(rel_btn.rect().center())
+    g1 = QPointF(rel_btn.mapToGlobal(rel_btn.rect().center()))
+    qapp.sendEvent(rel_btn, QEnterEvent(c1, c1, g1))
+    qapp.sendEvent(
+        rel_btn,
+        QMouseEvent(
+            QEvent.Type.MouseButtonPress,
+            c1,
+            g1,
+            Qt.MouseButton.LeftButton,
+            Qt.MouseButton.LeftButton,
+            Qt.KeyboardModifier.NoModifier,
+        ),
+    )
+    qapp.sendEvent(
+        rel_btn,
+        QMouseEvent(
+            QEvent.Type.MouseButtonRelease,
+            c1,
+            g1,
+            Qt.MouseButton.LeftButton,
+            Qt.MouseButton.NoButton,
+            Qt.KeyboardModifier.NoModifier,
+        ),
+    )
+    win.neon_clock._advance()
+    qapp.processEvents()
+    assert pb.viewer.current_playbook_id == "srv-012"
+
+    # Click Back button while ButtonFx + live NeonFxClock are active
+    back_btn = pb.viewer.back_button
+    assert back_btn is not None and back_btn.isEnabled()
+    c2 = QPointF(back_btn.rect().center())
+    g2 = QPointF(back_btn.mapToGlobal(back_btn.rect().center()))
+    qapp.sendEvent(back_btn, QEnterEvent(c2, c2, g2))
+    qapp.sendEvent(
+        back_btn,
+        QMouseEvent(
+            QEvent.Type.MouseButtonPress,
+            c2,
+            g2,
+            Qt.MouseButton.LeftButton,
+            Qt.MouseButton.LeftButton,
+            Qt.KeyboardModifier.NoModifier,
+        ),
+    )
+    qapp.sendEvent(
+        back_btn,
+        QMouseEvent(
+            QEvent.Type.MouseButtonRelease,
+            c2,
+            g2,
+            Qt.MouseButton.LeftButton,
+            Qt.MouseButton.NoButton,
+            Qt.KeyboardModifier.NoModifier,
+        ),
+    )
+    win.neon_clock._advance()
+    qapp.processEvents()
+    assert pb.viewer.current_playbook_id == "id-005"
+    win.neon_clock.set_paused(True)

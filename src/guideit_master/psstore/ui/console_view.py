@@ -65,8 +65,8 @@ class ConsoleView(QTabWidget):
 
     def _init_results_tab(self) -> None:
         layout = QVBoxLayout(self.results_tab)
-        layout.setContentsMargins(12, 12, 12, 12)
-        layout.setSpacing(10)
+        layout.setContentsMargins(10, 8, 10, 8)
+        layout.setSpacing(6)
 
         metrics_bar = QHBoxLayout()
         self.status_badge = QLabel("IDLE")
@@ -107,7 +107,7 @@ class ConsoleView(QTabWidget):
         self.summary_box.setWordWrap(True)
         self.summary_box.setStyleSheet(
             "background-color: #1f2937; border-left: 4px solid #3b82f6; "
-            "padding: 10px; border-radius: 4px; color: #f3f4f6;"
+            "padding: 6px 10px; border-radius: 4px; color: #f3f4f6;"
         )
         layout.addWidget(self.summary_box)
 
@@ -116,15 +116,20 @@ class ConsoleView(QTabWidget):
         layout.addWidget(data_title)
 
         self.data_table = QTableWidget()
+        self.data_table.setObjectName("EvidenceTable")
         self.data_table.setColumnCount(0)
+        self.data_table.setMinimumHeight(140)
         h_header = self.data_table.horizontalHeader()
         h_header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
         h_header.setStretchLastSection(False)
         h_header.setCascadingSectionResizes(True)
+        h_header.setMinimumHeight(24)
+        h_header.setFixedHeight(26)
+        self.data_table.verticalHeader().setDefaultSectionSize(26)
         self.data_table.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.data_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self.data_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
-        layout.addWidget(self.data_table, 1)
+        layout.addWidget(self.data_table, 3)
 
         self.errors_label = QLabel("ERRORS & WARNINGS")
         self.errors_label.setObjectName("SectionTitle")
@@ -133,7 +138,7 @@ class ConsoleView(QTabWidget):
 
         self.errors_box = QPlainTextEdit()
         self.errors_box.setReadOnly(True)
-        self.errors_box.setMaximumHeight(80)
+        self.errors_box.setMaximumHeight(68)
         self.errors_box.setStyleSheet(
             "background-color: #450a0a; border: 1px solid #7f1d1d; "
             "color: #fca5a5; font-family: Consolas, monospace;"

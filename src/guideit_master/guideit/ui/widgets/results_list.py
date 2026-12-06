@@ -265,6 +265,17 @@ class ResultsList(NeonPanelFrame):
         self._v_scroll.set_split_active(active)
         self._h_scroll.set_split_active(active)
 
+    def _detach_card_clocks(self) -> None:
+        for idx in range(self.results_widget.count()):
+            item = self.results_widget.item(idx)
+            if item is None:
+                continue
+            card = self.results_widget.itemWidget(item)
+            if isinstance(card, NeonCardWidget):
+                card.set_clock(None)
+                for lbl in card.findChildren(AnimatedGradientLabel):
+                    lbl.set_clock(None)
+
     def _sync_selected_cards(self) -> None:
         cur_row = self.results_widget.currentRow()
         for idx in range(self.results_widget.count()):
@@ -295,6 +306,7 @@ class ResultsList(NeonPanelFrame):
 
         if not response.hits:
             self._hovered_card = None
+            self._detach_card_clocks()
             with QSignalBlocker(self.results_widget):
                 self.results_widget.clear()
             if response.query.strip():
@@ -311,6 +323,7 @@ class ResultsList(NeonPanelFrame):
         self.stack.setCurrentIndex(0)
         selected_row = 0
         self._hovered_card = None
+        self._detach_card_clocks()
 
         with QSignalBlocker(self.results_widget):
             self.results_widget.clear()

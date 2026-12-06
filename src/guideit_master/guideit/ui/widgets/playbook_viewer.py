@@ -133,6 +133,16 @@ class PlaybookViewer(NeonPanelFrame):
 
         self.clear_view()
 
+    def _replace_scroll_widget(self, container: QWidget) -> None:
+        """Detach old scroll content safely via deleteLater to avoid deleting an active clicked button mid-signal."""
+        old_container = self.scroll_area.takeWidget()
+        if old_container is not None:
+            for lbl in old_container.findChildren(AnimatedGradientLabel):
+                lbl.set_clock(None)
+            old_container.hide()
+            old_container.deleteLater()
+        self.scroll_area.setWidget(container)
+
     def split_scrollbars(self) -> list[NeonAnimatedScrollBar]:
         return [self._v_scroll, self._h_scroll]
 
@@ -234,7 +244,7 @@ class PlaybookViewer(NeonPanelFrame):
         layout.addWidget(card)
         layout.addStretch(1)
 
-        self.scroll_area.setWidget(container)
+        self._replace_scroll_widget(container)
 
     def display_playbook(
         self,
@@ -295,7 +305,7 @@ class PlaybookViewer(NeonPanelFrame):
             root_layout.addWidget(self._build_section_card(parsed))
 
         root_layout.addStretch(1)
-        self.scroll_area.setWidget(container)
+        self._replace_scroll_widget(container)
         self.scroll_area.verticalScrollBar().setValue(0)
 
     def _build_header_card(

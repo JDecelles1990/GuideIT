@@ -250,6 +250,8 @@ class _PanelHoverRouter(QObject):
         self._panels.add(panel)
 
     def eventFilter(self, obj: QObject, event: QEvent) -> bool:  # noqa: N802
+        if not shiboken6.isValid(self) or not shiboken6.isValid(obj):
+            return False
         etype = event.type()
         if etype in (QEvent.Type.MouseMove, QEvent.Type.HoverMove, QEvent.Type.Enter):
             if isinstance(obj, QWidget) and hasattr(event, "globalPosition"):
@@ -332,11 +334,14 @@ class NeonPanelFrame(QFrame):
         return self._clock.phase if self._clock is not None else 0.0
 
     def _on_tick(self, _phase: float) -> None:
+        if not shiboken6.isValid(self):
+            return
         if self.isVisible() and self._intensity() > 0.0:
             self.update()
 
     def _on_mode_changed(self, _mode: str) -> None:
-        self.update()
+        if shiboken6.isValid(self):
+            self.update()
 
     def _on_tracked_global_pos(self, global_pos) -> None:
         local = self.mapFromGlobal(global_pos)
@@ -488,11 +493,14 @@ class NeonCardWidget(QWidget):
         return self._clock.phase if self._clock is not None else 0.0
 
     def _on_tick(self, _phase: float) -> None:
+        if not shiboken6.isValid(self):
+            return
         if self.isVisible() and self._intensity() > 0.0:
             self.update()
 
     def _on_mode_changed(self, _mode: str) -> None:
-        self.update()
+        if shiboken6.isValid(self):
+            self.update()
 
     def paintEvent(self, event) -> None:  # noqa: N802
         painter = QPainter(self)
@@ -592,11 +600,14 @@ class AnimatedGradientLabel(QLabel):
         return self._clock.phase if self._clock is not None else 0.0
 
     def _on_tick(self, _phase: float) -> None:
+        if not shiboken6.isValid(self):
+            return
         if self.isVisible() and self._intensity() > 0.0:
             self.update()
 
     def _on_mode_changed(self, _mode: str) -> None:
-        self.update()
+        if shiboken6.isValid(self):
+            self.update()
 
     def paintEvent(self, event) -> None:  # noqa: N802
         intensity = self._intensity()
@@ -692,6 +703,8 @@ class NeonAnimatedScrollBar(QScrollBar):
         return self._clock.phase if self._clock is not None else 0.0
 
     def _on_tick(self, _phase: float) -> None:
+        if not shiboken6.isValid(self):
+            return
         if (
             self.isVisible()
             and self._intensity() > 0.0
@@ -700,7 +713,8 @@ class NeonAnimatedScrollBar(QScrollBar):
             self.update()
 
     def _on_mode_changed(self, _mode: str) -> None:
-        self.update()
+        if shiboken6.isValid(self):
+            self.update()
 
     def enterEvent(self, event) -> None:  # noqa: N802
         self._hovered = True

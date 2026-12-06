@@ -63,6 +63,9 @@ def close_shell_window(window: UnifiedShellWindow) -> None:
             window.tray_icon.hide()
         if hasattr(window, "neon_clock") and window.neon_clock is not None:
             window.neon_clock.set_paused(True)
+        app_inst = QApplication.instance()
+        if app_inst is not None and hasattr(window, "_edge_resizer"):
+            app_inst.removeEventFilter(window._edge_resizer)
         fx = window.property(BACKDROP_FX_PROPERTY)
         if fx is not None and hasattr(fx, "_timer"):
             fx._timer.stop()
