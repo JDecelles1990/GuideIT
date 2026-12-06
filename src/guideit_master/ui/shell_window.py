@@ -6,7 +6,7 @@ import logging
 from pathlib import Path
 from typing import Any, Callable
 
-from PySide6.QtCore import QPoint, Qt, QTimer
+from PySide6.QtCore import QEvent, QPoint, Qt, QTimer
 from PySide6.QtGui import QAction, QColor, QFont, QIcon, QKeySequence, QPainter, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
@@ -46,7 +46,8 @@ from guideit_master.services.cross_link_service import CrossLinkService, coerce_
 from guideit_master.services.unified_search import UnifiedSearchResponse, search_all
 from guideit_master.services.user_state_service import UserStateService
 from guideit_master.ui.backdrop_fx import install_backdrop_fx
-from guideit_master.ui.effects import install_item_view_glow_recursive
+from guideit_master.ui.effects import GlowItemDelegate, install_item_view_glow_recursive
+from guideit_master.ui.neon_fx import FX_MODE_META, SCRIPTS_PALETTE, NeonFxClock
 
 logger = logging.getLogger(__name__)
 
@@ -99,6 +100,10 @@ class UnifiedShellWindow(QMainWindow):
         self.hotkey_manager = (
             hotkey_manager if hotkey_manager is not None else GlobalHotkeyManager(parent=self)
         )
+        self.neon_clock = NeonFxClock(
+            initial_mode=self.user_state_service.get_fx_mode(),
+            parent=self,
+        )
 
         self._force_quit = False
         self._current_mode = MODE_SCRIPTS
@@ -130,6 +135,13 @@ class UnifiedShellWindow(QMainWindow):
         self.set_mode(initial_mode)
 
         install_item_view_glow_recursive(self)
+        for view in (
+            self.scripts_workspace.sidebar.category_list,
+            self.scripts_workspace.catalog_view.table,
+        ):
+            delegate = view.itemDelegate()
+            if isinstance(delegate, GlowItemDelegate):
+                delegate.set_neon_theme(SCRIPTS_PALETTE, self.neon_clock)
         install_backdrop_fx(self)
 
     def _init_ui(self) -> None:
@@ -234,6 +246,15 @@ class UnifiedShellWindow(QMainWindow):
         )
         opacity_layout.addWidget(self.opacity_label)
 
+        self.fx_mode_btn = QPushButton("", opacity_container)
+        self.fx_mode_btn.setObjectName("FxModeButton")
+        self.fx_mode_btn.setFixedSize(30, 28)
+        self.fx_mode_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.fx_mode_btn.setStyleSheet("padding: 0px; font-size: 13px;")
+        self.fx_mode_btn.clicked.connect(self._on_cycle_fx_mode)
+        opacity_layout.addWidget(self.fx_mode_btn)
+        self._update_fx_mode_button()
+
         header_layout.addWidget(opacity_container)
         central_layout.addWidget(self.shell_header)
 
@@ -246,12 +267,14 @@ class UnifiedShellWindow(QMainWindow):
             event_bus=self.event_bus,
             user_state_service=self.user_state_service,
             embedded_in_shell=True,
+            neon_clock=self.neon_clock,
             parent=self.mode_splitter,
         )
         self.scripts_workspace = ScriptsWorkspaceWidget(
             **self._workspaces_kw,
             event_bus=self.event_bus,
             user_state_service=self.user_state_service,
+            neon_clock=self.neon_clock,
             parent=self.mode_splitter,
         )
 
@@ -526,6 +549,7 @@ class UnifiedShellWindow(QMainWindow):
             self.scripts_workspace.setVisible(False)
             self.playbooks_workspace.set_compact_mode(False)
             self.scripts_workspace.set_compact_mode(False)
+            self.playbooks_workspace.set_split_scroll_active(False)
             self.mode_splitter.setSizes([1, 0])
             self.status_bar.showMessage("View mode: Playbooks", 2000)
         elif mode == MODE_SCRIPTS:
@@ -534,6 +558,7 @@ class UnifiedShellWindow(QMainWindow):
             self.scripts_workspace.setVisible(True)
             self.playbooks_workspace.set_compact_mode(False)
             self.scripts_workspace.set_compact_mode(False)
+            self.playbooks_workspace.set_split_scroll_active(False)
             self.mode_splitter.setSizes([0, 1])
             self.status_bar.showMessage("View mode: PowerShell Scripts", 2000)
         else:
@@ -542,6 +567,7 @@ class UnifiedShellWindow(QMainWindow):
             self.scripts_workspace.setVisible(True)
             self.playbooks_workspace.set_compact_mode(True)
             self.scripts_workspace.set_compact_mode(True)
+            self.playbooks_workspace.set_split_scroll_active(True)
             half = max(480, self.width() // 2)
             self.mode_splitter.setSizes([half, half])
             self.status_bar.showMessage("View mode: Split View (Playbook + Script Runner)", 2500)
@@ -865,6 +891,33 @@ class UnifiedShellWindow(QMainWindow):
         self.opacity_slider.setValue(100)
         self.status_bar.showMessage("Window opacity reset to 100%", 2000)
 
+    def _update_fx_mode_button(self) -> None:
+        emoji, tooltip = FX_MODE_META.get(
+            self.neon_clock.fx_mode,
+            FX_MODE_META["full"],
+        )
+        self.fx_mode_btn.setText(emoji)
+        self.fx_mode_btn.setToolTip(tooltip)
+
+    def _on_cycle_fx_mode(self) -> None:
+        new_mode = self.neon_clock.cycle_fx_mode()
+        self.user_state_service.set_fx_mode(new_mode)
+        self._update_fx_mode_button()
+        self.status_bar.showMessage(f"Neon FX: {new_mode.title()}", 2000)
+
+    def hideEvent(self, event) -> None:  # noqa: N802
+        self.neon_clock.set_paused(True)
+        super().hideEvent(event)
+
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        self.neon_clock.set_paused(self.isMinimized())
+
+    def changeEvent(self, event) -> None:  # noqa: N802
+        if event.type() == QEvent.Type.WindowStateChange:
+            self.neon_clock.set_paused(self.isMinimized() or self.isHidden())
+        super().changeEvent(event)
+
     def _create_app_icon(self) -> QIcon:
         """Draws a crisp dark-blue badge with a terminal prompt symbol (>_) for window and tray."""
         pixmap = QPixmap(64, 64)
@@ -980,6 +1033,7 @@ class UnifiedShellWindow(QMainWindow):
             or not hasattr(self, "tray_icon")
             or not self.tray_icon.isVisible()
         ):
+            self.neon_clock.set_paused(True)
             self.playbooks_workspace.shutdown_workers()
             self.hotkey_manager.unregister()
             event.accept()
@@ -1000,6 +1054,7 @@ class UnifiedShellWindow(QMainWindow):
     def quit_application(self) -> None:
         """Completely terminates the application and unregisters global hotkeys."""
         self._force_quit = True
+        self.neon_clock.set_paused(True)
         self.playbooks_workspace.shutdown_workers()
         self.hotkey_manager.unregister()
         if hasattr(self, "tray_icon"):

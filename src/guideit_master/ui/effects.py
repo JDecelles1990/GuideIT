@@ -147,6 +147,26 @@ class ButtonFx(QObject):
         button.setProperty(FX_PROPERTY, True)
         button.installEventFilter(self)
 
+    def set_neon_theme(self, palette, clock) -> None:
+        """Bind a workspace NeonPalette and NeonFxClock (respecting fx_mode intensity)."""
+        self._neon_palette = palette
+        self._neon_clock = clock
+        self._view.viewport().update()
+
+    def _palette_color(self, stop_pos: float, alpha: float) -> QColor:
+        if self._neon_palette is None or self._neon_clock is None:
+            return _rainbow(stop_pos, 0.75, 1.0, alpha)
+        stops = self._neon_palette.border_stops
+        t = (self._neon_clock.phase + stop_pos) % 1.0
+        scaled = t * 3.0
+        idx = int(scaled) % 3
+        frac = scaled - int(scaled)
+        c1 = QColor(stops[idx])
+        c2 = QColor(stops[(idx + 1) % 3])
+        col = _mix(c1, c2, frac)
+        col.setAlphaF(max(0.0, min(1.0, alpha * self._neon_clock.intensity)))
+        return col
+
     def _now(self) -> float:
         return self._clock.elapsed() / 1000.0
 
@@ -341,6 +361,8 @@ class GlowItemDelegate(QStyledItemDelegate):
         self._hover_row = -1
         self._levels: dict[int, float] = {}
         self._ripples: list[_Ripple] = []
+        self._neon_palette = None
+        self._neon_clock = None
 
         self._clock = QElapsedTimer()
         self._clock.start()
@@ -354,6 +376,26 @@ class GlowItemDelegate(QStyledItemDelegate):
         view.viewport().setMouseTracking(True)
         view.viewport().installEventFilter(self)
         view.setItemDelegate(self)
+
+    def set_neon_theme(self, palette, clock) -> None:
+        """Bind a workspace NeonPalette and NeonFxClock (respecting fx_mode intensity)."""
+        self._neon_palette = palette
+        self._neon_clock = clock
+        self._view.viewport().update()
+
+    def _palette_color(self, stop_pos: float, alpha: float) -> QColor:
+        if self._neon_palette is None or self._neon_clock is None:
+            return _rainbow(stop_pos, 0.75, 1.0, alpha)
+        stops = self._neon_palette.border_stops
+        t = (self._neon_clock.phase + stop_pos) % 1.0
+        scaled = t * 3.0
+        idx = int(scaled) % 3
+        frac = scaled - int(scaled)
+        c1 = QColor(stops[idx])
+        c2 = QColor(stops[(idx + 1) % 3])
+        col = _mix(c1, c2, frac)
+        col.setAlphaF(max(0.0, min(1.0, alpha * self._neon_clock.intensity)))
+        return col
 
     def _now(self) -> float:
         return self._clock.elapsed() / 1000.0
@@ -436,7 +478,8 @@ class GlowItemDelegate(QStyledItemDelegate):
         row = index.row()
         level = self._levels.get(row, 0.0)
         ripples = [r for r in self._ripples if r.row == row]
-        if level <= 0.001 and not ripples:
+        fx_intensity = self._neon_clock.intensity if self._neon_clock is not None else 1.0
+        if fx_intensity <= 0.0 or (level <= 0.001 and not ripples):
             super().paint(painter, option, index)
             return
 
@@ -459,26 +502,26 @@ class GlowItemDelegate(QStyledItemDelegate):
 
         if level > 0.0:
             fill = QLinearGradient(row_rect.topLeft(), row_rect.topRight())
-            fill.setColorAt(0.0, _rainbow(0.00, 0.8, 0.95, 0.55 * level))
-            fill.setColorAt(0.5, _rainbow(0.12, 0.8, 0.95, 0.42 * level))
-            fill.setColorAt(1.0, _rainbow(0.24, 0.8, 0.95, 0.55 * level))
+            fill.setColorAt(0.0, self._palette_color(0.00, 0.42 * level))
+            fill.setColorAt(0.5, self._palette_color(0.33, 0.30 * level))
+            fill.setColorAt(1.0, self._palette_color(0.66, 0.42 * level))
             painter.fillPath(path, fill)
 
             painter.setClipPath(path, Qt.ClipOperation.IntersectClip)
             gloss = QLinearGradient(row_rect.topLeft(), row_rect.bottomLeft())
-            gloss.setColorAt(0.0, QColor(255, 255, 255, int(55 * level)))
+            gloss.setColorAt(0.0, QColor(255, 255, 255, int(55 * level * fx_intensity)))
             gloss.setColorAt(0.5, QColor(255, 255, 255, 0))
             painter.fillRect(row_rect, gloss)
             painter.setBrush(Qt.BrushStyle.NoBrush)
             for pen_w, alpha in ((9.0, 0.10), (5.5, 0.18), (2.5, 0.35)):
-                painter.setPen(QPen(_rainbow(0.06, 0.55, 1.0, alpha * level), pen_w))
+                painter.setPen(QPen(self._palette_color(0.15, alpha * level), pen_w))
                 painter.drawPath(path)
 
             painter.setClipRect(cell)
             rim = QLinearGradient(row_rect.topLeft(), row_rect.topRight())
-            rim.setColorAt(0.0, _rainbow(0.00, 0.6, 1.0, 0.95 * level))
-            rim.setColorAt(0.5, _rainbow(0.33, 0.6, 1.0, 0.95 * level))
-            rim.setColorAt(1.0, _rainbow(0.66, 0.6, 1.0, 0.95 * level))
+            rim.setColorAt(0.0, self._palette_color(0.00, 0.95 * level))
+            rim.setColorAt(0.5, self._palette_color(0.33, 0.95 * level))
+            rim.setColorAt(1.0, self._palette_color(0.66, 0.95 * level))
             painter.setPen(QPen(rim, 1.4))
             painter.drawPath(path)
 

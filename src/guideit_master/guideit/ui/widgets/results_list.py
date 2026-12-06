@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QEvent, QSignalBlocker, QSize, Qt, Signal
+from PySide6.QtCore import QEvent, QPointF, QSignalBlocker, QSize, Qt, Signal
+from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QFrame,
@@ -19,6 +20,15 @@ from PySide6.QtWidgets import (
 
 from guideit_master.guideit.models import SearchHit, SearchResponse
 from guideit_master.guideit.ui.theme import ACCENT, ACCENT_BG, RISK_COLORS, TEXT_DIM, TEXT_MUTED, TIER_COLORS
+from guideit_master.ui.neon_fx import (
+    PLAYBOOKS_PALETTE,
+    SPLIT_SCROLL_PALETTE,
+    AnimatedGradientLabel,
+    NeonAnimatedScrollBar,
+    NeonCardWidget,
+    NeonFxClock,
+    NeonPanelFrame,
+)
 
 
 def _make_badge(text: str, bg: str, border: str, fg: str, parent: QWidget) -> QLabel:
@@ -32,11 +42,17 @@ def _make_badge(text: str, bg: str, border: str, fg: str, parent: QWidget) -> QL
     return lbl
 
 
-class _ResultCardWidget(QWidget):
-    """Compact dark card rendered inside each QListWidgetItem."""
+class _ResultCardWidget(NeonCardWidget):
+    """Compact neon-lit dark card rendered inside each QListWidgetItem."""
 
-    def __init__(self, hit: SearchHit, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
+    def __init__(
+        self,
+        hit: SearchHit,
+        parent: QWidget | None = None,
+        *,
+        neon_clock: NeonFxClock | None = None,
+    ) -> None:
+        super().__init__(PLAYBOOKS_PALETTE, neon_clock, radius=8, parent=parent)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self.setStyleSheet("background: transparent;")
 
@@ -47,15 +63,29 @@ class _ResultCardWidget(QWidget):
         top = QHBoxLayout()
         top.setSpacing(6)
 
-        id_badge = QLabel(f"[{hit.id}]", self)
+        id_pill = QFrame(self)
+        id_pill.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        id_pill.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
+        id_pill.setStyleSheet(
+            f"background-color: {ACCENT_BG}; border: 1px solid #1E5D82; border-radius: 4px;"
+        )
+        pill_layout = QHBoxLayout(id_pill)
+        pill_layout.setContentsMargins(6, 1, 6, 1)
+        pill_layout.setSpacing(0)
+
+        id_badge = AnimatedGradientLabel(f"[{hit.id}]", PLAYBOOKS_PALETTE, neon_clock, id_pill)
         id_badge.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-        id_badge.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
+        id_font = QFont("Cascadia Mono")
+        id_font.setStyleHint(QFont.StyleHint.Monospace)
+        id_font.setPixelSize(11)
+        id_font.setWeight(QFont.Weight.Bold)
+        id_badge.setFont(id_font)
         id_badge.setStyleSheet(
-            f"background-color: {ACCENT_BG}; color: {ACCENT}; border: 1px solid #1E5D82; "
-            "border-radius: 4px; padding: 1px 6px; "
+            f"color: {ACCENT}; border: none; background: transparent; "
             "font-family: 'Cascadia Mono', 'Consolas', monospace; font-size: 11px; font-weight: 700;"
         )
-        top.addWidget(id_badge)
+        pill_layout.addWidget(id_badge)
+        top.addWidget(id_pill)
 
         t_bg, t_border, t_fg = TIER_COLORS.get(hit.tier, ("#1E2736", "#3A475D", "#E6EDF3"))
         top.addWidget(_make_badge(hit.tier, t_bg, t_border, t_fg, self))
@@ -71,12 +101,16 @@ class _ResultCardWidget(QWidget):
 
         text_policy = QSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
 
-        title_label = QLabel(hit.title, self)
+        title_label = AnimatedGradientLabel(hit.title, PLAYBOOKS_PALETTE, neon_clock, self)
         title_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         title_label.setWordWrap(True)
         title_label.setMinimumWidth(0)
         title_label.setSizePolicy(text_policy)
-        title_label.setStyleSheet("font-size: 13px; font-weight: 600; color: #F0F6FC;")
+        title_font = QFont(title_label.font())
+        title_font.setPixelSize(13)
+        title_font.setWeight(QFont.Weight.DemiBold)
+        title_label.setFont(title_font)
+        title_label.setStyleSheet("font-size: 13px; font-weight: 600; color: #F0F6FC; background: transparent;")
         layout.addWidget(title_label)
 
         meta_parts: list[str] = []
@@ -120,14 +154,18 @@ class _ResultCardWidget(QWidget):
         return QSize(w, final_h)
 
 
-class ResultsList(QFrame):
+class ResultsList(NeonPanelFrame):
     """Ranked FTS5 search results pane with [NO PLAYBOOK MATCH] empty-state card."""
 
     playbook_selected = Signal(str)
     reset_requested = Signal()
 
-    def __init__(self, parent=None) -> None:
-        super().__init__(parent)
+    def __init__(self, parent=None, *, neon_clock: NeonFxClock | None = None) -> None:
+        super().__init__(PLAYBOOKS_PALETTE, neon_clock, parent=parent)
+        self._neon_clock = neon_clock if neon_clock is not None else NeonFxClock(parent=self)
+        if neon_clock is None:
+            self.set_clock(self._neon_clock)
+        self._hovered_card: _ResultCardWidget | None = None
         self.setObjectName("resultsPane")
         self.setMinimumWidth(290)
 
@@ -136,8 +174,14 @@ class ResultsList(QFrame):
         layout.setSpacing(8)
 
         header = QHBoxLayout()
-        self.count_label = QLabel("0 playbooks", self)
-        self.count_label.setStyleSheet(f"color: {TEXT_MUTED}; font-size: 12px; font-weight: 600;")
+        self.count_label = AnimatedGradientLabel("0 playbooks", PLAYBOOKS_PALETTE, self._neon_clock, self)
+        cnt_font = QFont(self.count_label.font())
+        cnt_font.setPixelSize(12)
+        cnt_font.setWeight(QFont.Weight.DemiBold)
+        self.count_label.setFont(cnt_font)
+        self.count_label.setStyleSheet(
+            f"color: {TEXT_MUTED}; font-size: 12px; font-weight: 600; background: transparent;"
+        )
         header.addWidget(self.count_label)
         header.addStretch(1)
         layout.addLayout(header)
@@ -150,9 +194,19 @@ class ResultsList(QFrame):
         self.results_widget.setObjectName("resultsWidget")
         self.results_widget.setProperty("_skip_glow_delegate", True)
         self.results_widget.setSpacing(6)
+        self.results_widget.setMouseTracking(True)
+        self.results_widget.viewport().setMouseTracking(True)
         self.results_widget.setResizeMode(QListWidget.ResizeMode.Adjust)
         self.results_widget.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
         self.results_widget.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._v_scroll = NeonAnimatedScrollBar(
+            Qt.Orientation.Vertical, SPLIT_SCROLL_PALETTE, self._neon_clock, self.results_widget
+        )
+        self._h_scroll = NeonAnimatedScrollBar(
+            Qt.Orientation.Horizontal, SPLIT_SCROLL_PALETTE, self._neon_clock, self.results_widget
+        )
+        self.results_widget.setVerticalScrollBar(self._v_scroll)
+        self.results_widget.setHorizontalScrollBar(self._h_scroll)
         self.results_widget.viewport().installEventFilter(self)
         self.results_widget.currentItemChanged.connect(self._on_current_item_changed)
         self.stack.addWidget(self.results_widget)
@@ -204,11 +258,29 @@ class ResultsList(QFrame):
 
         layout.addWidget(self.stack, stretch=1)
 
+    def split_scrollbars(self) -> list[NeonAnimatedScrollBar]:
+        return [self._v_scroll, self._h_scroll]
+
+    def set_split_scroll_active(self, active: bool) -> None:
+        self._v_scroll.set_split_active(active)
+        self._h_scroll.set_split_active(active)
+
+    def _sync_selected_cards(self) -> None:
+        cur_row = self.results_widget.currentRow()
+        for idx in range(self.results_widget.count()):
+            item = self.results_widget.item(idx)
+            if item is None:
+                continue
+            card = self.results_widget.itemWidget(item)
+            if isinstance(card, _ResultCardWidget):
+                card.set_selected(idx == cur_row)
+
     def _on_current_item_changed(
         self,
         current: QListWidgetItem | None,
         _previous: QListWidgetItem | None,
     ) -> None:
+        self._sync_selected_cards()
         if current is None:
             return
         pb_id = current.data(Qt.ItemDataRole.UserRole)
@@ -222,6 +294,7 @@ class ResultsList(QFrame):
         self.count_label.setText(f"{total} {noun}")
 
         if not response.hits:
+            self._hovered_card = None
             with QSignalBlocker(self.results_widget):
                 self.results_widget.clear()
             if response.query.strip():
@@ -237,6 +310,7 @@ class ResultsList(QFrame):
 
         self.stack.setCurrentIndex(0)
         selected_row = 0
+        self._hovered_card = None
 
         with QSignalBlocker(self.results_widget):
             self.results_widget.clear()
@@ -244,7 +318,7 @@ class ResultsList(QFrame):
             for idx, hit in enumerate(response.hits):
                 item = QListWidgetItem()
                 item.setData(Qt.ItemDataRole.UserRole, hit.id)
-                card = _ResultCardWidget(hit, self.results_widget)
+                card = _ResultCardWidget(hit, self.results_widget, neon_clock=self._neon_clock)
                 size = card.fit_to_width(avail_w)
                 item.setSizeHint(size)
                 self.results_widget.addItem(item)
@@ -253,6 +327,7 @@ class ResultsList(QFrame):
                     selected_row = idx
 
             self.results_widget.setCurrentRow(selected_row)
+        self._sync_selected_cards()
         self._sync_item_sizes(force=True)
 
     def _available_card_width(self) -> int:
@@ -279,8 +354,30 @@ class ResultsList(QFrame):
         self.results_widget.doItemsLayout()
 
     def eventFilter(self, watched, event) -> bool:  # noqa: N802
-        if watched is self.results_widget.viewport() and event.type() == QEvent.Type.Resize:
-            self._sync_item_sizes()
+        if watched is self.results_widget.viewport():
+            etype = event.type()
+            if etype == QEvent.Type.Resize:
+                self._sync_item_sizes()
+            elif etype in (QEvent.Type.MouseMove, QEvent.Type.HoverMove):
+                vp_pos = event.position().toPoint()
+                item = self.results_widget.itemAt(vp_pos)
+                card = (
+                    self.results_widget.itemWidget(item)
+                    if item is not None
+                    else None
+                )
+                if self._hovered_card is not None and self._hovered_card is not card:
+                    self._hovered_card.set_hovered(False)
+                if isinstance(card, _ResultCardWidget):
+                    local = card.mapFrom(self.results_widget.viewport(), vp_pos)
+                    card.set_hovered(True, QPointF(local))
+                    self._hovered_card = card
+                else:
+                    self._hovered_card = None
+            elif etype == QEvent.Type.Leave:
+                if self._hovered_card is not None:
+                    self._hovered_card.set_hovered(False)
+                    self._hovered_card = None
         return super().eventFilter(watched, event)
 
     def showEvent(self, event) -> None:  # noqa: N802
@@ -294,6 +391,7 @@ class ResultsList(QFrame):
             if item and item.data(Qt.ItemDataRole.UserRole) == playbook_id:
                 with QSignalBlocker(self.results_widget):
                     self.results_widget.setCurrentRow(idx)
+                self._sync_selected_cards()
                 return True
         return False
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 
 from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -17,6 +18,12 @@ from PySide6.QtWidgets import (
 )
 
 from guideit_master.psstore.repositories.catalog_repo import ScriptRecord
+from guideit_master.ui.neon_fx import (
+    SCRIPTS_PALETTE,
+    AnimatedGradientLabel,
+    NeonFxClock,
+    NeonPanelFrame,
+)
 
 
 def _alphanumeric_key(text: str) -> list[tuple[int, int | str]]:
@@ -25,14 +32,22 @@ def _alphanumeric_key(text: str) -> list[tuple[int, int | str]]:
     return [(0, int(p)) if p.isdigit() else (1, p) for p in parts if p]
 
 
-class CatalogTableView(QFrame):
+class CatalogTableView(NeonPanelFrame):
     script_selected = Signal(object)  # ScriptRecord
     toggle_sidebar_requested = Signal()
     open_scripts_folder_requested = Signal()
     checked_scripts_changed = Signal(list)  # list[ScriptRecord]
 
-    def __init__(self, parent: QFrame | None = None) -> None:
-        super().__init__(parent)
+    def __init__(
+        self,
+        parent: QFrame | None = None,
+        *,
+        neon_clock: NeonFxClock | None = None,
+    ) -> None:
+        super().__init__(SCRIPTS_PALETTE, neon_clock, parent=parent)
+        self._neon_clock = neon_clock if neon_clock is not None else NeonFxClock(parent=self)
+        if neon_clock is None:
+            self.set_clock(self._neon_clock)
         self.setObjectName("CatalogFrame")
         self._scripts: list[ScriptRecord] = []
         self._checked_scripts: dict[str, ScriptRecord] = {}
@@ -67,8 +82,18 @@ class CatalogTableView(QFrame):
         self.open_folder_btn.clicked.connect(self.open_scripts_folder_requested.emit)
         header_layout.addWidget(self.open_folder_btn)
 
-        self.header_label = QLabel("SCRIPT CATALOG")
+        self.header_label = AnimatedGradientLabel(
+            "SCRIPT CATALOG", SCRIPTS_PALETTE, self._neon_clock, self
+        )
         self.header_label.setObjectName("SectionTitle")
+        hdr_font = QFont(self.header_label.font())
+        hdr_font.setPixelSize(13)
+        hdr_font.setWeight(QFont.Weight.DemiBold)
+        self.header_label.setFont(hdr_font)
+        self.header_label.setStyleSheet(
+            "font-size: 13px; font-weight: 600; color: #9ca3af; "
+            "letter-spacing: 0.5px; background: transparent;"
+        )
         header_layout.addWidget(self.header_label)
 
         header_layout.addStretch()

@@ -50,6 +50,7 @@ from guideit_master.paths import (
 )
 from guideit_master.services.cross_link_service import CrossLinkService, LinkedScriptSummary
 from guideit_master.services.user_state_service import UserStateService
+from guideit_master.ui.neon_fx import NeonAnimatedScrollBar, NeonFxClock
 
 
 class ValidationDialog(QDialog):
@@ -113,9 +114,11 @@ class PlaybooksWorkspaceWidget(QWidget):
         user_state_service: UserStateService | None = None,
         embedded_in_shell: bool = False,
         reindex_debounce_ms: int = 500,
+        neon_clock: NeonFxClock | None = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
+        self._neon_clock = neon_clock if neon_clock is not None else NeonFxClock(parent=self)
         self.root_dir = (root_dir if root_dir is not None else get_bundle_dir()).resolve()
         self.db_path = db_path.resolve() if db_path is not None else get_guideit_db_path()
         self.event_bus = event_bus
@@ -176,6 +179,18 @@ class PlaybooksWorkspaceWidget(QWidget):
     @property
     def index_status_text(self) -> str:
         return self._index_status_text
+
+    def get_split_scrollbars(self) -> list[NeonAnimatedScrollBar]:
+        return (
+            self.filter_sidebar.split_scrollbars()
+            + self.results_list.split_scrollbars()
+            + self.viewer.split_scrollbars()
+        )
+
+    def set_split_scroll_active(self, active: bool) -> None:
+        self.filter_sidebar.set_split_scroll_active(active)
+        self.results_list.set_split_scroll_active(active)
+        self.viewer.set_split_scroll_active(active)
 
     def _emit_status(self, message: str, timeout_ms: int = 0) -> None:
         self.status_message_requested.emit(message, timeout_ms)
@@ -329,9 +344,9 @@ class PlaybooksWorkspaceWidget(QWidget):
 
         # 3-pane splitter
         self.splitter = QSplitter(Qt.Orientation.Horizontal, self)
-        self.filter_sidebar = FilterSidebar(self.splitter)
-        self.results_list = ResultsList(self.splitter)
-        self.viewer = PlaybookViewer(self.splitter)
+        self.filter_sidebar = FilterSidebar(self.splitter, neon_clock=self._neon_clock)
+        self.results_list = ResultsList(self.splitter, neon_clock=self._neon_clock)
+        self.viewer = PlaybookViewer(self.splitter, neon_clock=self._neon_clock)
 
         self.splitter.setStretchFactor(0, 0)
         self.splitter.setStretchFactor(1, 0)

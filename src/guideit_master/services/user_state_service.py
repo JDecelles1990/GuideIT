@@ -15,16 +15,23 @@ logger = logging.getLogger(__name__)
 
 MAX_RECENT_ITEMS = 8
 STATE_SCHEMA_VERSION = 1
+VALID_FX_MODES: tuple[str, ...] = ("full", "subtle", "off")
+
+
+def _normalize_fx_mode(mode: Any) -> str:
+    val = str(mode or "").strip().lower()
+    return val if val in VALID_FX_MODES else "full"
 
 
 @dataclass
 class UserState:
-    """In-memory representation of pinned favorites and recent history."""
+    """In-memory representation of pinned favorites, recents, and UI FX preference."""
 
     favorite_playbooks: list[str] = field(default_factory=list)
     recent_playbooks: list[str] = field(default_factory=list)
     favorite_scripts: list[str] = field(default_factory=list)
     recent_scripts: list[str] = field(default_factory=list)
+    fx_mode: str = "full"
 
 
 def _normalize_playbook_id(playbook_id: str) -> str:
@@ -118,6 +125,7 @@ class UserStateService:
                 is_script=True,
                 limit=self.max_recents,
             ),
+            fx_mode=_normalize_fx_mode(raw_data.get("fx_mode")),
         )
         return self._state
 
@@ -131,6 +139,7 @@ class UserStateService:
             "recent_playbooks": list(self._state.recent_playbooks),
             "favorite_scripts": list(self._state.favorite_scripts),
             "recent_scripts": list(self._state.recent_scripts),
+            "fx_mode": _normalize_fx_mode(self._state.fx_mode),
         }
         try:
             with tmp_path.open("w", encoding="utf-8") as fh:
@@ -161,6 +170,16 @@ class UserStateService:
 
     def get_recent_scripts(self) -> list[str]:
         return list(self._state.recent_scripts)
+
+    def get_fx_mode(self) -> str:
+        return _normalize_fx_mode(self._state.fx_mode)
+
+    def set_fx_mode(self, mode: str) -> str:
+        normalized = _normalize_fx_mode(mode)
+        if self._state.fx_mode != normalized or not self.state_path.is_file():
+            self._state.fx_mode = normalized
+            self.save()
+        return normalized
 
     def is_favorite_playbook(self, playbook_id: str) -> bool:
         norm = _normalize_playbook_id(playbook_id)

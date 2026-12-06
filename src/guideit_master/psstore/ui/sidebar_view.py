@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from PySide6.QtCore import Signal
+from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -18,34 +19,68 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
+from guideit_master.ui.neon_fx import (
+    SCRIPTS_PALETTE,
+    AnimatedGradientLabel,
+    NeonFxClock,
+    NeonPanelFrame,
+)
 
-class SidebarView(QFrame):
+
+class SidebarView(NeonPanelFrame):
     filter_changed = Signal(str, str, str, str)  # category, search, risk, edition
     pinned_only_changed = Signal(bool)
     sync_requested = Signal()
     startup_toggled = Signal(bool)
 
-    def __init__(self, parent: QFrame | None = None) -> None:
-        super().__init__(parent)
+    def __init__(
+        self,
+        parent: QFrame | None = None,
+        *,
+        neon_clock: NeonFxClock | None = None,
+    ) -> None:
+        super().__init__(SCRIPTS_PALETTE, neon_clock, parent=parent)
+        self._neon_clock = neon_clock if neon_clock is not None else NeonFxClock(parent=self)
+        if neon_clock is None:
+            self.set_clock(self._neon_clock)
         self.setObjectName("SidebarFrame")
         self._current_category = "All"
         self._init_ui()
+
+    def _make_section_label(self, text: str) -> AnimatedGradientLabel:
+        lbl = AnimatedGradientLabel(text, SCRIPTS_PALETTE, self._neon_clock, self)
+        lbl.setObjectName("SectionTitle")
+        font = QFont(lbl.font())
+        font.setPixelSize(13)
+        font.setWeight(QFont.Weight.DemiBold)
+        lbl.setFont(font)
+        lbl.setStyleSheet(
+            "font-size: 13px; font-weight: 600; color: #9ca3af; "
+            "letter-spacing: 0.5px; background: transparent;"
+        )
+        return lbl
 
     def _init_ui(self) -> None:
         layout = QVBoxLayout(self)
         layout.setContentsMargins(12, 12, 12, 12)
         layout.setSpacing(12)
 
-        title = QLabel("PowerShellStore")
+        title = AnimatedGradientLabel("PowerShellStore", SCRIPTS_PALETTE, self._neon_clock, self)
         title.setObjectName("HeaderTitle")
+        title_font = QFont(title.font())
+        title_font.setPixelSize(18)
+        title_font.setWeight(QFont.Weight.Bold)
+        title.setFont(title_font)
+        title.setStyleSheet(
+            "font-size: 18px; font-weight: 700; color: #ffffff; background: transparent;"
+        )
         layout.addWidget(title)
 
         subtitle = QLabel("IT & MSP Script Workstation")
-        subtitle.setStyleSheet("color: #9ca3af; font-size: 11px;")
+        subtitle.setStyleSheet("color: #9ca3af; font-size: 11px; background: transparent;")
         layout.addWidget(subtitle)
 
-        search_label = QLabel("SEARCH")
-        search_label.setObjectName("SectionTitle")
+        search_label = self._make_section_label("SEARCH")
         layout.addWidget(search_label)
 
         self.search_input = QLineEdit()
@@ -55,16 +90,14 @@ class SidebarView(QFrame):
         self.search_input.textChanged.connect(self._on_filter_changed)
         layout.addWidget(self.search_input)
 
-        cat_label = QLabel("CATEGORIES")
-        cat_label.setObjectName("SectionTitle")
+        cat_label = self._make_section_label("CATEGORIES")
         layout.addWidget(cat_label)
 
         self.category_list = QListWidget()
         self.category_list.itemClicked.connect(self._on_category_clicked)
         layout.addWidget(self.category_list, 1)
 
-        filter_label = QLabel("FILTERS")
-        filter_label.setObjectName("SectionTitle")
+        filter_label = self._make_section_label("FILTERS")
         layout.addWidget(filter_label)
 
         risk_layout = QHBoxLayout()
@@ -97,8 +130,7 @@ class SidebarView(QFrame):
         self.sync_button.clicked.connect(self.sync_requested.emit)
         layout.addWidget(self.sync_button)
 
-        int_label = QLabel("STARTUP & SHORTCUTS")
-        int_label.setObjectName("SectionTitle")
+        int_label = self._make_section_label("STARTUP & SHORTCUTS")
         layout.addWidget(int_label)
 
         self.startup_checkbox = QCheckBox("Start with Windows")

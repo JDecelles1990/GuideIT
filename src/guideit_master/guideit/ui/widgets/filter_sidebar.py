@@ -18,19 +18,30 @@ from PySide6.QtWidgets import (
 
 from guideit_master.guideit.taxonomy import DomainSpec
 from guideit_master.guideit.ui.theme import TEXT_DIM, TEXT_MUTED
+from guideit_master.ui.neon_fx import (
+    PLAYBOOKS_PALETTE,
+    SPLIT_SCROLL_PALETTE,
+    AnimatedGradientLabel,
+    NeonAnimatedScrollBar,
+    NeonFxClock,
+    NeonPanelFrame,
+)
 
 DOMAIN_ROLE = int(Qt.ItemDataRole.UserRole)
 SUBCAT_ROLE = int(Qt.ItemDataRole.UserRole) + 1
 
 
-class FilterSidebar(QFrame):
+class FilterSidebar(NeonPanelFrame):
     """Faceted filter sidebar controlling tier, subdivided subjects tree, OS, env, and risk."""
 
     filters_changed = Signal()
     reset_requested = Signal()
 
-    def __init__(self, parent=None) -> None:
-        super().__init__(parent)
+    def __init__(self, parent=None, *, neon_clock: NeonFxClock | None = None) -> None:
+        super().__init__(PLAYBOOKS_PALETTE, neon_clock, parent=parent)
+        self._neon_clock = neon_clock if neon_clock is not None else NeonFxClock(parent=self)
+        if neon_clock is None:
+            self.set_clock(self._neon_clock)
         self.setObjectName("filterSidebar")
         self.setMinimumWidth(250)
 
@@ -41,9 +52,14 @@ class FilterSidebar(QFrame):
         layout.setSpacing(10)
 
         header_row = QHBoxLayout()
-        title = QLabel("FILTERS", self)
+        title = AnimatedGradientLabel("FILTERS", PLAYBOOKS_PALETTE, self._neon_clock, self)
+        title_font = QFont(title.font())
+        title_font.setPixelSize(11)
+        title_font.setWeight(QFont.Weight.Bold)
+        title.setFont(title_font)
         title.setStyleSheet(
-            f"color: {TEXT_MUTED}; font-size: 11px; font-weight: 700; letter-spacing: 1px;"
+            f"color: {TEXT_MUTED}; font-size: 11px; font-weight: 700; "
+            "letter-spacing: 1px; background: transparent;"
         )
         header_row.addWidget(title)
         header_row.addStretch(1)
@@ -80,8 +96,14 @@ class FilterSidebar(QFrame):
         # Subdivided Subjects tree header + Collapse/Expand button
         subj_row = QHBoxLayout()
         subj_row.setContentsMargins(0, 4, 0, 0)
-        subj_lbl = QLabel("Subjects", self)
-        subj_lbl.setStyleSheet(f"color: {TEXT_MUTED}; font-size: 12px; font-weight: 600;")
+        subj_lbl = AnimatedGradientLabel("Subjects", PLAYBOOKS_PALETTE, self._neon_clock, self)
+        subj_font = QFont(subj_lbl.font())
+        subj_font.setPixelSize(12)
+        subj_font.setWeight(QFont.Weight.DemiBold)
+        subj_lbl.setFont(subj_font)
+        subj_lbl.setStyleSheet(
+            f"color: {TEXT_MUTED}; font-size: 12px; font-weight: 600; background: transparent;"
+        )
         subj_row.addWidget(subj_lbl)
         subj_row.addStretch(1)
 
@@ -100,6 +122,14 @@ class FilterSidebar(QFrame):
         self.domain_tree.setIndentation(14)
         self.domain_tree.setAnimated(False)
         self.domain_tree.setMinimumHeight(230)
+        self._v_scroll = NeonAnimatedScrollBar(
+            Qt.Orientation.Vertical, SPLIT_SCROLL_PALETTE, self._neon_clock, self.domain_tree
+        )
+        self._h_scroll = NeonAnimatedScrollBar(
+            Qt.Orientation.Horizontal, SPLIT_SCROLL_PALETTE, self._neon_clock, self.domain_tree
+        )
+        self.domain_tree.setVerticalScrollBar(self._v_scroll)
+        self.domain_tree.setHorizontalScrollBar(self._h_scroll)
         self.domain_tree.currentItemChanged.connect(lambda _cur, _prev: self.filters_changed.emit())
         layout.addWidget(self.domain_tree, stretch=1)
 
@@ -125,11 +155,23 @@ class FilterSidebar(QFrame):
         layout.addWidget(hint)
 
     def _section_label(self, text: str) -> QLabel:
-        lbl = QLabel(text, self)
+        lbl = AnimatedGradientLabel(text, PLAYBOOKS_PALETTE, self._neon_clock, self)
+        font = QFont(lbl.font())
+        font.setPixelSize(12)
+        font.setWeight(QFont.Weight.DemiBold)
+        lbl.setFont(font)
         lbl.setStyleSheet(
-            f"color: {TEXT_MUTED}; font-size: 12px; font-weight: 600; margin-top: 4px;"
+            f"color: {TEXT_MUTED}; font-size: 12px; font-weight: 600; "
+            "margin-top: 4px; background: transparent;"
         )
         return lbl
+
+    def split_scrollbars(self) -> list[NeonAnimatedScrollBar]:
+        return [self._v_scroll, self._h_scroll]
+
+    def set_split_scroll_active(self, active: bool) -> None:
+        self._v_scroll.set_split_active(active)
+        self._h_scroll.set_split_active(active)
 
     def _toggle_expand_all(self) -> None:
         target_expanded = not self._all_expanded

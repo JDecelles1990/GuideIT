@@ -6,7 +6,7 @@ import html
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QDesktopServices
+from PySide6.QtGui import QDesktopServices, QFont
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
@@ -45,6 +45,14 @@ from guideit_master.services.cross_link_service import (
     partition_linked_scripts,
 )
 from guideit_master.ui.flow_layout import FlowLayout
+from guideit_master.ui.neon_fx import (
+    PLAYBOOKS_PALETTE,
+    SPLIT_SCROLL_PALETTE,
+    AnimatedGradientLabel,
+    NeonAnimatedScrollBar,
+    NeonFxClock,
+    NeonPanelFrame,
+)
 
 _FlowLayout = FlowLayout
 
@@ -66,7 +74,7 @@ def _pill_label(text: str, bg: str, border: str, fg: str, parent: QWidget) -> QL
     return lbl
 
 
-class PlaybookViewer(QFrame):
+class PlaybookViewer(NeonPanelFrame):
     """Scrollable L1–L3 playbook viewer with one-click command and client-update copy."""
 
     related_playbook_clicked = Signal(str)
@@ -79,8 +87,11 @@ class PlaybookViewer(QFrame):
     run_script_requested = Signal(str, dict)
     pin_toggled = Signal(str)
 
-    def __init__(self, parent=None) -> None:
-        super().__init__(parent)
+    def __init__(self, parent=None, *, neon_clock: NeonFxClock | None = None) -> None:
+        super().__init__(PLAYBOOKS_PALETTE, neon_clock, parent=parent)
+        self._neon_clock = neon_clock if neon_clock is not None else NeonFxClock(parent=self)
+        if neon_clock is None:
+            self.set_clock(self._neon_clock)
         self.setObjectName("viewerPane")
 
         self.current_playbook_id: str | None = None
@@ -110,9 +121,24 @@ class PlaybookViewer(QFrame):
         self.scroll_area.setWidgetResizable(True)
         self.scroll_area.setFrameShape(QFrame.Shape.NoFrame)
         self.scroll_area.viewport().setStyleSheet("background: transparent;")
+        self._v_scroll = NeonAnimatedScrollBar(
+            Qt.Orientation.Vertical, SPLIT_SCROLL_PALETTE, self._neon_clock, self.scroll_area
+        )
+        self._h_scroll = NeonAnimatedScrollBar(
+            Qt.Orientation.Horizontal, SPLIT_SCROLL_PALETTE, self._neon_clock, self.scroll_area
+        )
+        self.scroll_area.setVerticalScrollBar(self._v_scroll)
+        self.scroll_area.setHorizontalScrollBar(self._h_scroll)
         outer.addWidget(self.scroll_area)
 
         self.clear_view()
+
+    def split_scrollbars(self) -> list[NeonAnimatedScrollBar]:
+        return [self._v_scroll, self._h_scroll]
+
+    def set_split_scroll_active(self, active: bool) -> None:
+        self._v_scroll.set_split_active(active)
+        self._h_scroll.set_split_active(active)
 
     def set_back_enabled(self, enabled: bool) -> None:
         if self.back_button is not None:
@@ -359,7 +385,16 @@ class PlaybookViewer(QFrame):
         layout.addLayout(top_row)
 
         # Title
-        title_lbl = QLabel(str(record.get("title", "")), card)
+        title_lbl = AnimatedGradientLabel(
+            str(record.get("title", "")),
+            PLAYBOOKS_PALETTE,
+            self._neon_clock,
+            card,
+        )
+        title_font = QFont(title_lbl.font())
+        title_font.setPixelSize(19)
+        title_font.setWeight(QFont.Weight.Bold)
+        title_lbl.setFont(title_font)
         title_lbl.setWordWrap(True)
         title_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         title_lbl.setStyleSheet(
@@ -627,7 +662,16 @@ class PlaybookViewer(QFrame):
         title_row = QHBoxLayout(title_group)
         title_row.setContentsMargins(0, 0, 0, 0)
         title_row.setSpacing(8)
-        heading_lbl = QLabel("⚡ Linked Diagnostic & Remediation Scripts", title_group)
+        heading_lbl = AnimatedGradientLabel(
+            "⚡ Linked Diagnostic & Remediation Scripts",
+            PLAYBOOKS_PALETTE,
+            self._neon_clock,
+            title_group,
+        )
+        heading_font = QFont(heading_lbl.font())
+        heading_font.setPixelSize(15)
+        heading_font.setWeight(QFont.Weight.Bold)
+        heading_lbl.setFont(heading_font)
         heading_lbl.setStyleSheet(
             "font-size: 15px; font-weight: 700; color: #F0F6FC; background: transparent;"
         )

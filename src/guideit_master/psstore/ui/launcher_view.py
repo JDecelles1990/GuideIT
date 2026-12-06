@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import QFileSystemWatcher, Qt, QUrl, Signal
-from PySide6.QtGui import QDesktopServices
+from PySide6.QtGui import QDesktopServices, QFont
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
@@ -43,6 +43,12 @@ from guideit_master.services.cross_link_service import (
 )
 from guideit_master.services.user_state_service import UserStateService
 from guideit_master.ui.flow_layout import FlowLayout
+from guideit_master.ui.neon_fx import (
+    SCRIPTS_PALETTE,
+    AnimatedGradientLabel,
+    NeonFxClock,
+    NeonPanelFrame,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -69,9 +75,11 @@ class ScriptsWorkspaceWidget(QWidget):
         event_bus: AppEventBus | None = None,
         cross_link_service: CrossLinkService | None = None,
         user_state_service: UserStateService | None = None,
+        neon_clock: NeonFxClock | None = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
+        self._neon_clock = neon_clock if neon_clock is not None else NeonFxClock(parent=self)
 
         self.repo = repo if repo is not None else CatalogRepo()
         self.scanner = scanner if scanner is not None else ScriptScanner(repo=self.repo)
@@ -174,13 +182,13 @@ class ScriptsWorkspaceWidget(QWidget):
 
         self.splitter = QSplitter(Qt.Orientation.Horizontal, self)
 
-        self.sidebar = SidebarView()
+        self.sidebar = SidebarView(neon_clock=self._neon_clock)
         self.splitter.addWidget(self.sidebar)
 
-        self.catalog_view = CatalogTableView()
+        self.catalog_view = CatalogTableView(neon_clock=self._neon_clock)
         self.splitter.addWidget(self.catalog_view)
 
-        self.inspector_frame = QFrame()
+        self.inspector_frame = NeonPanelFrame(SCRIPTS_PALETTE, self._neon_clock)
         self.inspector_frame.setObjectName("InspectorFrame")
         self._init_inspector_ui()
         self.splitter.addWidget(self.inspector_frame)
@@ -200,8 +208,17 @@ class ScriptsWorkspaceWidget(QWidget):
         top_header_layout.setContentsMargins(0, 0, 0, 0)
         top_header_layout.setSpacing(12)
 
-        self.script_title_label = QLabel("Select a Script")
+        self.script_title_label = AnimatedGradientLabel(
+            "Select a Script", SCRIPTS_PALETTE, self._neon_clock, self.inspector_frame
+        )
         self.script_title_label.setObjectName("HeaderTitle")
+        title_font = QFont(self.script_title_label.font())
+        title_font.setPixelSize(18)
+        title_font.setWeight(QFont.Weight.Bold)
+        self.script_title_label.setFont(title_font)
+        self.script_title_label.setStyleSheet(
+            "font-size: 18px; font-weight: 700; color: #ffffff; background: transparent;"
+        )
         self.script_title_label.setWordWrap(True)
         top_header_layout.addWidget(self.script_title_label, 1)
 
