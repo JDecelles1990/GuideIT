@@ -234,13 +234,25 @@ def _extract_triage_summary(sections: dict[str, str]) -> str:
     return ""
 
 
-def load_playbook_file(root_dir: Path | None, file_path: Path) -> Playbook:
+def load_playbook_file(
+    root_dir: Path | None,
+    file_path: Path,
+    *,
+    rel_path_override: str | None = None,
+    source: str = "bundled",
+    is_override: bool = False,
+) -> Playbook:
     """Parse a Markdown playbook file into a Playbook model (without full repo cross-checks)."""
     resolved_root = (root_dir if root_dir is not None else get_bundle_dir()).resolve()
-    raw = file_path.read_text(encoding="utf-8")
+    resolved_file = file_path.resolve()
+    raw = resolved_file.read_text(encoding="utf-8")
     meta, body_markdown, _ = parse_frontmatter(raw)
     section_order, sections = extract_sections(body_markdown)
-    rel_path = file_path.resolve().relative_to(resolved_root).as_posix()
+    if rel_path_override is not None:
+        cleaned = rel_path_override.strip().replace("\\", "/").lstrip("/")
+        rel_path = cleaned if cleaned.startswith("playbooks/") else f"playbooks/{cleaned}"
+    else:
+        rel_path = resolved_file.relative_to(resolved_root).as_posix()
 
     def _str_list(key: str) -> list[str]:
         val = meta.get(key, [])
@@ -272,6 +284,9 @@ def load_playbook_file(root_dir: Path | None, file_path: Path) -> Playbook:
         section_order=section_order,
         body_markdown=body_markdown,
         triage_summary=_extract_triage_summary(sections),
+        source=source,
+        is_override=bool(is_override),
+        file_path=str(resolved_file),
     )
 
 
@@ -903,3 +918,420 @@ def validate_repository(
             )
 
     return ValidationReport(checked_files=len(playbook_files), issues=issues)
+
+
+def _infer_field_for_line(raw_text: str, lineno: int) -> str:
+    """Infer frontmatter key or section heading name owning a 1-based line number."""
+    lines = raw_text.replace("\r\n", "\n").split("\n")
+    if lineno < 1 or lineno > len(lines):
+        return ""
+    fence_count = 0
+    current_field = ""
+    in_frontmatter = False
+    for idx, line in enumerate(lines[:lineno], start=1):
+        stripped = line.strip()
+        if idx == 1 and stripped == "---":
+            in_frontmatter = True
+            current_field = "frontmatter"
+            continue
+        if in_frontmatter:
+            if stripped == "---":
+                in_frontmatter = False
+                current_field = "body"
+                continue
+            key_match = re.match(r"^([A-Za-z_][A-Za-z0-9_]*):", line)
+            if key_match:
+                current_field = key_match.group(1)
+            continue
+        if stripped == "---":
+            fence_count += 1
+        h_match = re.match(r"^##\s+(.+?)\s*$", line)
+        if h_match:
+            current_field = h_match.group(1).strip()
+    return current_field
+
+
+def validate_draft(
+    draft: object,
+    *,
+    root_dir: Path | None = None,
+    user_playbooks_dir: Path | None = None,
+    db_path: Path | None = None,
+    available_scripts: set[str] | None = None,
+    valid_playbook_ids: set[str] | None = None,
+    ps_scripts_dir: Path | None = None,
+    max_age_days: int = 180,
+    today: date | None = None,
+) -> list[ValidationIssue]:
+    """Validate an in-memory ``PlaybookDraft`` using the repository's strict rules."""
+    from guideit_master.guideit.playbook_serializer import (
+        resolve_draft_rel_path,
+        serialize_playbook_md,
+    )
+    from guideit_master.models.playbook_editor_schemas import PlaybookDraft
+
+    if not isinstance(draft, PlaybookDraft):
+        raise TypeError(f"Expected PlaybookDraft, got {type(draft).__name__}")
+
+    ref_today = today or date.today()
+    resolved_root = (root_dir if root_dir is not None else get_bundle_dir()).resolve()
+    rel_short = resolve_draft_rel_path(draft)
+    rel_path = f"playbooks/{rel_short}"
+    issues: list[ValidationIssue] = []
+
+    try:
+        taxonomy = load_taxonomy(resolved_root)
+    except (OSError, json.JSONDecodeError, KeyError, TypeError) as exc:
+        return [
+            ValidationIssue(
+                severity="error",
+                code="TAXONOMY_LOAD_ERROR",
+                path="taxonomy",
+                field="domain",
+                message=f"Failed to load taxonomy configuration: {exc}",
+            )
+        ]
+
+    fm = draft.frontmatter
+    raw_text = serialize_playbook_md(draft)
+
+    # 1. Multi-tenant PII & secrets scan across the full serialized Markdown
+    pii_issues = _lint_pii_lines(raw_text, rel_path, taxonomy)
+    for issue in pii_issues:
+        if issue.line is not None and not issue.field:
+            issue.field = _infer_field_for_line(raw_text, issue.line)
+        issues.append(issue)
+
+    # 2. Frontmatter domain / ID / subject / subcategory / metadata checks
+    domain_spec = taxonomy.domains_by_folder.get(fm.domain)
+    if domain_spec is None:
+        issues.append(
+            ValidationIssue(
+                severity="error",
+                code="UNKNOWN_DOMAIN_DIR",
+                path=rel_path,
+                field="domain",
+                message=f"Domain '{fm.domain}' is not registered in taxonomy/domains.json.",
+            )
+        )
+    else:
+        expected_id_re = re.compile(rf"^{re.escape(domain_spec.prefix)}-\d{{3,}}$")
+        if not expected_id_re.match(fm.id.strip()):
+            issues.append(
+                ValidationIssue(
+                    severity="error",
+                    code="ID_DOMAIN_MISMATCH",
+                    path=rel_path,
+                    field="id",
+                    message=(
+                        f"Playbook id '{fm.id}' must match '{domain_spec.prefix}-NNN' "
+                        f"for domain '{fm.domain}'."
+                    ),
+                )
+            )
+        if fm.subject.strip() != domain_spec.subject:
+            issues.append(
+                ValidationIssue(
+                    severity="error",
+                    code="SUBJECT_MISMATCH",
+                    path=rel_path,
+                    field="subject",
+                    message=(
+                        f"Field 'subject' ({fm.subject!r}) must match canonical subject "
+                        f"'{domain_spec.subject}'."
+                    ),
+                )
+            )
+        if fm.subcategory.strip():
+            valid_subcats = {sub.id for sub in domain_spec.subcategories}
+            if fm.subcategory.strip() not in valid_subcats:
+                issues.append(
+                    ValidationIssue(
+                        severity="error",
+                        code="INVALID_SUBCATEGORY",
+                        path=rel_path,
+                        field="subcategory",
+                        message=(
+                            f"Subcategory '{fm.subcategory}' is not valid for '{fm.domain}' "
+                            f"({sorted(valid_subcats)})."
+                        ),
+                    )
+                )
+
+    if not fm.title.strip():
+        issues.append(
+            ValidationIssue(
+                severity="error",
+                code="INVALID_TITLE",
+                path=rel_path,
+                field="title",
+                message="Field 'title' must be a non-empty string.",
+            )
+        )
+
+    schema = taxonomy.schema
+    if fm.tier not in schema.enums.get("tier", []):
+        issues.append(
+            ValidationIssue(
+                severity="error",
+                code="INVALID_ENUM",
+                path=rel_path,
+                field="tier",
+                message=f"Field 'tier' ({fm.tier!r}) must be one of {schema.enums.get('tier', [])}.",
+            )
+        )
+    if fm.risk_level not in schema.enums.get("risk_level", []):
+        issues.append(
+            ValidationIssue(
+                severity="error",
+                code="INVALID_ENUM",
+                path=rel_path,
+                field="risk_level",
+                message=(
+                    f"Field 'risk_level' ({fm.risk_level!r}) must be one of "
+                    f"{schema.enums.get('risk_level', [])}."
+                ),
+            )
+        )
+
+    try:
+        verified_date = date.fromisoformat(fm.last_verified)
+        age_days = (ref_today - verified_date).days
+        if age_days > max_age_days:
+            issues.append(
+                ValidationIssue(
+                    severity="warning",
+                    code="STALE_PLAYBOOK",
+                    path=rel_path,
+                    field="last_verified",
+                    message=(
+                        f"Playbook last verified {fm.last_verified} ({age_days} days ago, "
+                        f"threshold {max_age_days} days)."
+                    ),
+                )
+            )
+    except ValueError:
+        issues.append(
+            ValidationIssue(
+                severity="error",
+                code="INVALID_DATE",
+                path=rel_path,
+                field="last_verified",
+                message=f"Field 'last_verified' ({fm.last_verified!r}) must be YYYY-MM-DD.",
+            )
+        )
+
+    for list_field in ("keywords_en", "keywords_fr", "tags", "os", "environment", "tools"):
+        vals = getattr(fm, list_field)
+        if not vals:
+            issues.append(
+                ValidationIssue(
+                    severity="error",
+                    code="EMPTY_LIST",
+                    path=rel_path,
+                    field=list_field,
+                    message=f"Field '{list_field}' must contain at least one item.",
+                )
+            )
+        elif any(not str(item).strip() for item in vals):
+            issues.append(
+                ValidationIssue(
+                    severity="error",
+                    code="EMPTY_LIST_ITEM",
+                    path=rel_path,
+                    field=list_field,
+                    message=f"Field '{list_field}' contains an empty item.",
+                )
+            )
+
+    for tag in fm.tags:
+        if tag.strip() and not _SNAKE_CASE_RE.match(tag.strip()):
+            issues.append(
+                ValidationIssue(
+                    severity="error",
+                    code="INVALID_TAG_FORMAT",
+                    path=rel_path,
+                    field="tags",
+                    message=f"Tag '{tag}' must be lowercase snake_case.",
+                )
+            )
+
+    allowed_os = set(schema.enums.get("os", []))
+    for os_item in fm.os:
+        if os_item not in allowed_os:
+            issues.append(
+                ValidationIssue(
+                    severity="error",
+                    code="INVALID_ENUM",
+                    path=rel_path,
+                    field="os",
+                    message=f"OS value '{os_item}' must be one of {sorted(allowed_os)}.",
+                )
+            )
+
+    allowed_env = set(schema.enums.get("environment", []))
+    for env_item in fm.environment:
+        if env_item not in allowed_env:
+            issues.append(
+                ValidationIssue(
+                    severity="error",
+                    code="INVALID_ENUM",
+                    path=rel_path,
+                    field="environment",
+                    message=f"Environment value '{env_item}' must be one of {sorted(allowed_env)}.",
+                )
+            )
+
+    # Warn on unknown extra frontmatter keys (non-blocking)
+    for extra_key in fm.extra_frontmatter:
+        issues.append(
+            ValidationIssue(
+                severity="warning",
+                code="UNKNOWN_FIELD",
+                path=rel_path,
+                field=extra_key,
+                message=f"Unknown frontmatter field '{extra_key}' will be preserved on save.",
+            )
+        )
+
+    # 3. Required sections must be present and non-empty
+    for req_sec in schema.required_sections:
+        content = draft.sections.get(req_sec, "").strip()
+        if not content:
+            issues.append(
+                ValidationIssue(
+                    severity="error",
+                    code="MISSING_SECTION",
+                    path=rel_path,
+                    field=req_sec,
+                    message=f"Required section '## {req_sec}' cannot be empty.",
+                )
+            )
+
+    # 4. Cross-link checks (linked_scripts, psstore:// URIs, related_ids)
+    if available_scripts is None:
+        scripts_root = (
+            ps_scripts_dir if ps_scripts_dir is not None else get_ps_scripts_dir(resolved_root)
+        ).resolve()
+        resolved_scripts = (
+            {p.relative_to(scripts_root).as_posix() for p in scripts_root.rglob("*.ps1")}
+            if scripts_root.is_dir()
+            else set()
+        )
+    else:
+        resolved_scripts = set(available_scripts)
+
+    for script_entry in fm.linked_scripts:
+        if not _CANONICAL_SCRIPT_RELPATH_RE.match(script_entry):
+            issues.append(
+                ValidationIssue(
+                    severity="error",
+                    code="BROKEN_LINKED_SCRIPT",
+                    path=rel_path,
+                    field="linked_scripts",
+                    message=(
+                        f"linked_scripts entry '{script_entry}' must use canonical "
+                        "'NN_Category/Verb-Noun.ps1' format."
+                    ),
+                )
+            )
+        elif script_entry not in resolved_scripts:
+            issues.append(
+                ValidationIssue(
+                    severity="error",
+                    code="BROKEN_LINKED_SCRIPT",
+                    path=rel_path,
+                    field="linked_scripts",
+                    message=(
+                        f"linked_scripts references missing script '{script_entry}'."
+                    ),
+                )
+            )
+
+    for heading, sec_text in draft.sections.items():
+        for lineno, raw_target in _extract_psstore_links(sec_text):
+            script_rel = raw_target.split("?", 1)[0]
+            if not _CANONICAL_SCRIPT_RELPATH_RE.match(script_rel):
+                issues.append(
+                    ValidationIssue(
+                        severity="error",
+                        code="BROKEN_LINKED_SCRIPT",
+                        path=rel_path,
+                        line=lineno,
+                        field=heading,
+                        message=(
+                            f"Inline psstore:// link '{raw_target}' must target a canonical "
+                            "'NN_Category/Verb-Noun.ps1' path."
+                        ),
+                    )
+                )
+            elif script_rel not in resolved_scripts:
+                issues.append(
+                    ValidationIssue(
+                        severity="error",
+                        code="BROKEN_LINKED_SCRIPT",
+                        path=rel_path,
+                        line=lineno,
+                        field=heading,
+                        message=(
+                            f"Inline psstore:// link '{raw_target}' references missing script "
+                            f"'{script_rel}'."
+                        ),
+                    )
+                )
+
+    known_ids = set(valid_playbook_ids) if valid_playbook_ids is not None else None
+    if known_ids is None and db_path is not None and db_path.is_file():
+        from guideit_master.guideit.search import get_playbook_titles
+
+        known_ids = set(get_playbook_titles(db_path).keys())
+
+    if known_ids is not None:
+        if draft.source == "new" and not draft.source_rel_path and fm.id in known_ids:
+            issues.append(
+                ValidationIssue(
+                    severity="error",
+                    code="DUPLICATE_ID",
+                    path=rel_path,
+                    field="id",
+                    message=f"Playbook id '{fm.id}' already exists in the catalog.",
+                )
+            )
+        for rel_id in fm.related_ids:
+            if rel_id == fm.id:
+                issues.append(
+                    ValidationIssue(
+                        severity="warning",
+                        code="SELF_RELATED_ID",
+                        path=rel_path,
+                        field="related_ids",
+                        message=f"related_ids references self ('{rel_id}').",
+                    )
+                )
+            elif rel_id not in known_ids:
+                issues.append(
+                    ValidationIssue(
+                        severity="error",
+                        code="BROKEN_RELATED_ID",
+                        path=rel_path,
+                        field="related_ids",
+                        message=f"related_ids references non-existent playbook '{rel_id}'.",
+                    )
+                )
+
+    # 5. Parse serialized frontmatter round-trip check
+    try:
+        parse_frontmatter(raw_text)
+    except FrontmatterError as exc:
+        issues.append(
+            ValidationIssue(
+                severity="error",
+                code="YAML_SYNTAX",
+                path=rel_path,
+                line=exc.line,
+                field="frontmatter",
+                message=exc.message,
+            )
+        )
+
+    return issues

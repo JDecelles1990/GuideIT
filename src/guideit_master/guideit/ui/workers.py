@@ -21,18 +21,24 @@ class ReindexWorker(QThread):
         root_dir: Path,
         db_path: Path,
         *,
+        user_playbooks_dir: Path | None = None,
         max_age_days: int = 180,
         parent=None,
     ) -> None:
         super().__init__(parent)
         self.root_dir = root_dir
         self.db_path = db_path
+        self.user_playbooks_dir = user_playbooks_dir
         self.max_age_days = max_age_days
 
     def run(self) -> None:
         try:
             report = validate_repository(self.root_dir, max_age_days=self.max_age_days)
-            stats = build_index(self.root_dir, db_path=self.db_path)
+            stats = build_index(
+                self.root_dir,
+                db_path=self.db_path,
+                user_playbooks_dir=self.user_playbooks_dir,
+            )
         except Exception as exc:  # pragma: no cover - surfaced to UI error handler
             self.failed.emit(str(exc))
             return

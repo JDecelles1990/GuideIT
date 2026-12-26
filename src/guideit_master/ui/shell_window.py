@@ -32,7 +32,13 @@ from PySide6.QtWidgets import (
 
 from guideit_master.core.event_bus import AppEventBus
 from guideit_master.guideit.models import ValidationReport
+from guideit_master.guideit.taxonomy_bridge import (
+    ensure_taxonomy_bridge_current,
+    export_taxonomy_bridge_json,
+    sanitize_search_query,
+)
 from guideit_master.guideit.ui.main_window import PlaybooksWorkspaceWidget
+from guideit_master.paths import get_taxonomy_bridge_path, get_user_data_dir
 from guideit_master.psstore.repositories.catalog_repo import CatalogRepo
 from guideit_master.psstore.services.clipboard_service import ClipboardService
 from guideit_master.psstore.services.hotkey_service import (
@@ -45,12 +51,14 @@ from guideit_master.psstore.services.scanner import ScriptScanner
 from guideit_master.psstore.services.startup_service import StartupService
 from guideit_master.psstore.ui.launcher_view import ScriptsWorkspaceWidget
 from guideit_master.services.cross_link_service import CrossLinkService, coerce_param_overrides
+from guideit_master.services.ollama_service import OllamaClient
 from guideit_master.services.unified_search import UnifiedSearchResponse, search_all
 from guideit_master.services.user_state_service import UserStateService
 from guideit_master.ui.backdrop_fx import install_backdrop_fx
 from guideit_master.ui.custom_title_bar import CustomTitleBar
 from guideit_master.ui.effects import GlowItemDelegate, install_item_view_glow_recursive
 from guideit_master.ui.neon_fx import FX_MODE_META, SCRIPTS_PALETTE, NeonFxClock
+from guideit_master.ui.ollama_context_menu import OllamaContextMenuController
 
 logger = logging.getLogger(__name__)
 
@@ -131,7 +139,10 @@ class UnifiedShellWindow(QMainWindow):
         user_state_service: UserStateService | None = None,
         playbooks_root_dir: Path | None = None,
         guideit_db_path: Path | None = None,
+        ollama_client: OllamaClient | None = None,
         initial_mode: int = MODE_SCRIPTS,
+        initial_domain: str | None = None,
+        initial_search: str | None = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
@@ -189,6 +200,15 @@ class UnifiedShellWindow(QMainWindow):
         }
 
         self._init_ui()
+        self.ollama_controller = OllamaContextMenuController(
+            client=ollama_client,
+            event_bus=self.event_bus,
+            dialog_parent=self,
+            parent=self,
+        )
+        self.ollama_controller.attach_playbook_viewer(self.playbooks_workspace.viewer)
+        self.ollama_controller.attach_raw_console(self.scripts_workspace.console_view.raw_console)
+        self.ollama_controller.attach_script_source(self.scripts_workspace.console_view.code_preview)
         self._connect_signals()
         self._init_shortcuts()
         self._init_tray_icon()
@@ -199,7 +219,16 @@ class UnifiedShellWindow(QMainWindow):
         if self.playbooks_workspace.index_status_text:
             self.index_status_label.setText(self.playbooks_workspace.index_status_text)
 
-        self.set_mode(initial_mode)
+        has_deeplink = bool(sanitize_search_query(initial_domain)) or bool(
+            sanitize_search_query(initial_search)
+        )
+        self.set_mode(MODE_PLAYBOOKS if has_deeplink else initial_mode)
+        if has_deeplink:
+            self.apply_startup_deeplink(
+                initial_domain=initial_domain,
+                initial_search=initial_search,
+            )
+        self._sync_taxonomy_bridge(force=False)
 
         install_item_view_glow_recursive(self)
         for view in (
@@ -428,6 +457,9 @@ class UnifiedShellWindow(QMainWindow):
 
         self.scripts_workspace.status_message_requested.connect(self.status_bar.showMessage)
         self.scripts_workspace.startup_toggled.connect(self._on_sidebar_startup_toggled)
+        self.scripts_workspace.script_changed.connect(
+            lambda _path: self.ollama_controller.invalidate_pending()
+        )
         self.event_bus.status_toast_requested.connect(self.status_bar.showMessage)
         self.event_bus.open_script_requested.connect(self._on_open_script_requested)
         self.event_bus.copy_script_requested.connect(self._on_copy_script_requested)
@@ -539,6 +571,16 @@ class UnifiedShellWindow(QMainWindow):
             "Ctrl+D",
             self._shortcut_toggle_pin_favorite,
         )
+        self._register_shortcut(
+            "new_playbook",
+            "Ctrl+N",
+            self._shortcut_new_playbook,
+        )
+        self._register_shortcut(
+            "edit_playbook",
+            "Ctrl+E",
+            self._shortcut_edit_playbook,
+        )
         self._register_shortcut("sync_catalog", "F5", self._sync_all_libraries)
         self._register_shortcut("escape_action", "Esc", self._handle_escape)
         self._register_shortcut(
@@ -625,6 +667,8 @@ class UnifiedShellWindow(QMainWindow):
         if mode not in (MODE_PLAYBOOKS, MODE_SCRIPTS, MODE_SPLIT):
             mode = MODE_SCRIPTS
         self._current_mode = mode
+        if hasattr(self, "ollama_controller"):
+            self.ollama_controller.invalidate_pending()
 
         if mode == MODE_PLAYBOOKS:
             self.btn_mode_playbooks.setChecked(True)
@@ -674,6 +718,16 @@ class UnifiedShellWindow(QMainWindow):
         if self._current_mode != MODE_PLAYBOOKS:
             self.set_mode(MODE_PLAYBOOKS)
         self.playbooks_workspace.focus_search()
+
+    def _shortcut_new_playbook(self) -> None:
+        if self._current_mode == MODE_SCRIPTS:
+            self.set_mode(MODE_PLAYBOOKS)
+        self.playbooks_workspace.open_new_playbook_editor()
+
+    def _shortcut_edit_playbook(self) -> None:
+        if self._current_mode == MODE_SCRIPTS:
+            self.set_mode(MODE_PLAYBOOKS)
+        self.playbooks_workspace.open_edit_playbook_editor()
 
     def _focus_unified_search(self) -> None:
         self.omnibox_input.setFocus()
@@ -828,6 +882,8 @@ class UnifiedShellWindow(QMainWindow):
             self.scripts_workspace._handle_escape()
         elif self.omnibox_popup.isVisible():
             self.omnibox_popup.hide()
+        elif self._current_mode in (MODE_PLAYBOOKS, MODE_SPLIT) and self.playbooks_workspace.is_editing():
+            self.playbooks_workspace.request_cancel_editor()
         elif self._current_mode == MODE_PLAYBOOKS:
             self.playbooks_workspace.handle_escape()
         else:
@@ -842,9 +898,47 @@ class UnifiedShellWindow(QMainWindow):
         self.playbooks_workspace.refresh_current_playbook()
         self.playbooks_workspace.refresh_validation()
 
+    def _sync_taxonomy_bridge(self, *, force: bool = False) -> None:
+        """Export/refresh bridge/taxonomy_export.json silently without blocking UI startup."""
+        try:
+            db_path = self._playbooks_kw.get("db_path")
+            root_dir = self._playbooks_kw.get("root_dir")
+            bridge_data_dir = (
+                db_path.resolve().parent if db_path is not None else get_user_data_dir()
+            )
+            bridge_path = get_taxonomy_bridge_path(data_dir=bridge_data_dir)
+            if force:
+                export_taxonomy_bridge_json(
+                    output_path=bridge_path,
+                    root_dir=root_dir,
+                    db_path=self.playbooks_workspace.db_path,
+                )
+            else:
+                ensure_taxonomy_bridge_current(
+                    output_path=bridge_path,
+                    root_dir=root_dir,
+                    db_path=self.playbooks_workspace.db_path,
+                )
+        except Exception as exc:
+            logger.warning("Taxonomy bridge sync skipped: %s", exc)
+
+    def apply_startup_deeplink(
+        self,
+        *,
+        initial_domain: str | None = None,
+        initial_search: str | None = None,
+    ) -> bool:
+        """Switch to Playbooks mode and apply optional deep-link domain/search filters."""
+        self.set_mode(MODE_PLAYBOOKS)
+        return self.playbooks_workspace.apply_deeplink(
+            domain=initial_domain,
+            search_query=initial_search,
+        )
+
     def _on_playbooks_reindexed(self) -> None:
         self.cross_link_service.invalidate_cache()
         self.scripts_workspace.refresh_reverse_playbook_links()
+        self._sync_taxonomy_bridge(force=True)
 
     def _on_open_script_requested(
         self, relative_path: str, params: dict[str, Any], split_view: bool
@@ -1168,6 +1262,11 @@ class UnifiedShellWindow(QMainWindow):
         else:
             self.showMinimized()
 
+    def shutdown_ollama(self) -> None:
+        """Cancel pending local Ollama responses and wait cleanly for active worker threads."""
+        if hasattr(self, "ollama_controller") and self.ollama_controller is not None:
+            self.ollama_controller.shutdown()
+
     def closeEvent(self, event) -> None:  # noqa: N802
         """Intercepts close: minimizes to system tray unless force quit was invoked."""
         if (
@@ -1179,6 +1278,7 @@ class UnifiedShellWindow(QMainWindow):
             app = QApplication.instance()
             if app is not None and hasattr(self, "_edge_resizer"):
                 app.removeEventFilter(self._edge_resizer)
+            self.shutdown_ollama()
             self.playbooks_workspace.shutdown_workers()
             self.hotkey_manager.unregister()
             event.accept()
@@ -1203,6 +1303,7 @@ class UnifiedShellWindow(QMainWindow):
         app = QApplication.instance()
         if app is not None and hasattr(self, "_edge_resizer"):
             app.removeEventFilter(self._edge_resizer)
+        self.shutdown_ollama()
         self.playbooks_workspace.shutdown_workers()
         self.hotkey_manager.unregister()
         if hasattr(self, "tray_icon"):

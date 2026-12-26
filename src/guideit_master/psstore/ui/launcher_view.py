@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QScrollArea,
     QSizePolicy,
     QSplitter,
+    QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -33,14 +34,20 @@ from guideit_master.psstore.services.runner import (
     is_running_as_admin,
 )
 from guideit_master.psstore.services.scanner import ScriptScanner
+from guideit_master.psstore.services.script_authoring_service import (
+    revert_script_override,
+    save_script_file,
+)
 from guideit_master.psstore.ui.catalog_table_view import CatalogTableView
 from guideit_master.psstore.ui.console_view import ConsoleView
 from guideit_master.psstore.ui.parameter_form import ParameterFormWidget
+from guideit_master.psstore.ui.script_editor import ScriptEditorWidget
 from guideit_master.psstore.ui.sidebar_view import SidebarView
 from guideit_master.services.cross_link_service import (
     CrossLinkService,
     coerce_param_overrides,
 )
+from guideit_master.services.skill_document_service import SkillDocumentService
 from guideit_master.services.user_state_service import UserStateService
 from guideit_master.ui.flow_layout import FlowLayout
 from guideit_master.ui.neon_fx import (
@@ -64,6 +71,7 @@ class ScriptsWorkspaceWidget(QWidget):
     status_message_requested = Signal(str, int)
     startup_toggled = Signal(bool)
     playbook_link_clicked = Signal(str, bool)
+    script_changed = Signal(str)
 
     def __init__(
         self,
@@ -75,6 +83,7 @@ class ScriptsWorkspaceWidget(QWidget):
         event_bus: AppEventBus | None = None,
         cross_link_service: CrossLinkService | None = None,
         user_state_service: UserStateService | None = None,
+        skill_service: SkillDocumentService | None = None,
         neon_clock: NeonFxClock | None = None,
         parent: QWidget | None = None,
     ) -> None:
@@ -108,12 +117,25 @@ class ScriptsWorkspaceWidget(QWidget):
         self.user_state_service = (
             user_state_service if user_state_service is not None else UserStateService()
         )
+        if skill_service is not None:
+            self.skill_service = skill_service
+        else:
+            derived_skills = (
+                (self.scanner.user_scripts_dir.parent / "user_skills")
+                if self.scanner.user_scripts_dir is not None
+                else None
+            )
+            self.skill_service = SkillDocumentService(
+                root_dir=self.scanner.scripts_dir.parent,
+                user_skills_dir=derived_skills,
+            )
 
         self._current_script: ScriptRecord | None = None
         self._saved_params: dict[str, dict[str, Any]] = {}
         self._sidebar_expanded: bool = True
         self._compact_mode: bool = False
         self._is_bulk_refreshing: bool = False
+        self._suppress_script_dirty_guard: bool = False
         self._favorites_strip_collapsed: bool = False
         self.used_in_playbook_buttons: dict[str, QPushButton] = {}
         self.favorite_script_buttons: dict[str, QPushButton] = {}
@@ -188,10 +210,22 @@ class ScriptsWorkspaceWidget(QWidget):
         self.catalog_view = CatalogTableView(neon_clock=self._neon_clock)
         self.splitter.addWidget(self.catalog_view)
 
+        self.right_stack = QStackedWidget(self.splitter)
         self.inspector_frame = NeonPanelFrame(SCRIPTS_PALETTE, self._neon_clock)
         self.inspector_frame.setObjectName("InspectorFrame")
         self._init_inspector_ui()
-        self.splitter.addWidget(self.inspector_frame)
+        self.right_stack.addWidget(self.inspector_frame)
+
+        self.script_editor = ScriptEditorWidget(
+            root_dir=self.scanner.scripts_dir.parent,
+            user_scripts_dir=self.scanner.user_scripts_dir,
+            skill_service=self.skill_service,
+            neon_clock=self._neon_clock,
+            parent=self.right_stack,
+        )
+        self.right_stack.addWidget(self.script_editor)
+        self.right_stack.setCurrentIndex(0)
+        self.splitter.addWidget(self.right_stack)
 
         self.splitter.setCollapsible(0, True)
         self.splitter.setCollapsible(1, False)
@@ -376,8 +410,15 @@ class ScriptsWorkspaceWidget(QWidget):
         self.sidebar.startup_toggled.connect(self.startup_toggled.emit)
         self.catalog_view.toggle_sidebar_requested.connect(self.toggle_sidebar)
         self.catalog_view.open_scripts_folder_requested.connect(self.open_scripts_folder)
+        self.catalog_view.new_script_requested.connect(self.open_new_script_editor)
+        self.catalog_view.edit_script_requested.connect(self.open_edit_script_editor)
         self.catalog_view.script_selected.connect(self._on_script_selected)
         self.catalog_view.checked_scripts_changed.connect(self._on_checked_scripts_changed)
+
+        self.script_editor.save_requested.connect(self._on_script_editor_save)
+        self.script_editor.revert_requested.connect(self._on_script_editor_revert)
+        self.script_editor.cancel_requested.connect(self.close_script_editor)
+        self.script_editor.status_message_requested.connect(self._emit_status)
 
         self.param_form.values_changed.connect(self._on_param_values_changed)
         self.console_view.status_message_requested.connect(self._emit_status)
@@ -609,9 +650,135 @@ class ScriptsWorkspaceWidget(QWidget):
         self.sidebar.search_input.setFocus()
         self.sidebar.search_input.selectAll()
 
+    @property
+    def is_editing_script(self) -> bool:
+        return self.right_stack.currentIndex() == 1
+
+    def _confirm_discard_script_edits(self) -> bool:
+        if (
+            self._suppress_script_dirty_guard
+            or not self.is_editing_script
+            or not self.script_editor.is_dirty
+        ):
+            return True
+        choice = QMessageBox.question(
+            self,
+            "Unsaved Script Changes",
+            "You have unsaved changes in the PowerShell Script Editor.\n\n"
+            "Discard your changes?",
+            QMessageBox.StandardButton.Discard | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Cancel,
+        )
+        return choice == QMessageBox.StandardButton.Discard
+
+    def open_new_script_editor(self, initial_category: str | None = None) -> None:
+        if not self._confirm_discard_script_edits():
+            return
+        cat_hint = initial_category
+        if cat_hint is None and self._current_script is not None:
+            parts = self._current_script.relative_path.replace("\\", "/").split("/")
+            if len(parts) >= 2:
+                cat_hint = parts[0]
+        self.script_editor.load_new_script(initial_category=cat_hint)
+        self.right_stack.setCurrentIndex(1)
+        self._emit_status("Creating new PowerShell 5.1 script...", 2500)
+
+    def open_edit_script_editor(self) -> None:
+        if self._current_script is None:
+            self._emit_status("Select a PowerShell script to edit first.", 3000)
+            return
+        if not self._confirm_discard_script_edits():
+            return
+        script = self._current_script
+        try:
+            raw_code = self.clipboard_service.get_raw_script(script.relative_path)
+        except Exception as exc:
+            QMessageBox.warning(
+                self,
+                "Cannot Read Script",
+                f"Could not read '{script.relative_path}':\n{exc}",
+            )
+            return
+        bundled_exists = (self.scanner.scripts_dir / script.relative_path).is_file()
+        self.script_editor.load_existing_script(
+            script, raw_code, bundled_exists=bundled_exists
+        )
+        self.right_stack.setCurrentIndex(1)
+        self._emit_status(f"Editing '{script.title}'...", 2500)
+
+    def close_script_editor(self, *, force: bool = False) -> bool:
+        if not force and not self._confirm_discard_script_edits():
+            return False
+        self.right_stack.setCurrentIndex(0)
+        return True
+
+    def _on_script_editor_save(
+        self,
+        category_folder: str,
+        filename: str,
+        content: str,
+        target: str,
+    ) -> None:
+        eff_target = "user" if is_frozen() else ("repo" if target == "repo" else "user")
+        try:
+            saved_path, rel_path = save_script_file(
+                category_folder,
+                filename,
+                content,
+                target=eff_target,  # type: ignore[arg-type]
+                root_dir=self.scanner.scripts_dir.parent,
+                user_scripts_dir=self.scanner.user_scripts_dir,
+            )
+        except Exception as exc:
+            QMessageBox.critical(self, "Save Script Failed", f"Could not save script:\n{exc}")
+            return
+
+        self._refresh_watched_dirs()
+        self._suppress_script_dirty_guard = True
+        try:
+            self.sync_and_refresh(show_toast=False)
+            self.right_stack.setCurrentIndex(0)
+            self.select_and_preload_script(rel_path)
+        finally:
+            self._suppress_script_dirty_guard = False
+
+        dest_label = "repo" if eff_target == "repo" else "user_scripts/"
+        self._emit_status(
+            f"💾 Saved '{rel_path}' to {dest_label} ({saved_path.name})", 5000
+        )
+
+    def _on_script_editor_revert(self, relative_path: str) -> None:
+        reply = QMessageBox.question(
+            self,
+            "Revert Script to Bundled",
+            f"Delete your user override for '{relative_path}' and restore the bundled version?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return
+        reverted = revert_script_override(
+            relative_path,
+            root_dir=self.scanner.scripts_dir.parent,
+            user_scripts_dir=self.scanner.user_scripts_dir,
+        )
+        if not reverted:
+            self._emit_status(f"No bundled copy found to revert '{relative_path}'.", 4000)
+            return
+        self._suppress_script_dirty_guard = True
+        try:
+            self.sync_and_refresh(show_toast=False)
+            self.right_stack.setCurrentIndex(0)
+            self.select_and_preload_script(relative_path)
+        finally:
+            self._suppress_script_dirty_guard = False
+        self._emit_status(f"↩ Reverted '{relative_path}' to bundled version.", 4500)
+
     def _handle_escape(self) -> None:
-        """Stops a running script if executing; otherwise clears active search filter."""
-        if self.runner.is_running:
+        """Closes script editor, stops a running script, or clears active search filter."""
+        if self.is_editing_script:
+            self.close_script_editor()
+        elif self.runner.is_running:
             self.runner.stop_execution()
             self._emit_status("Stopping running script...", 2500)
         elif self.sidebar.search_input.text():
@@ -976,6 +1143,25 @@ class ScriptsWorkspaceWidget(QWidget):
             self._is_bulk_refreshing = False
 
     def _on_script_selected(self, script: ScriptRecord) -> None:
+        if (
+            self.is_editing_script
+            and self.script_editor.is_dirty
+            and not self._suppress_script_dirty_guard
+            and (
+                self._current_script is None
+                or self._current_script.relative_path != script.relative_path
+            )
+        ):
+            if not self._confirm_discard_script_edits():
+                if self._current_script is not None and self._current_script.id is not None:
+                    self.catalog_view.table.blockSignals(True)
+                    try:
+                        self.catalog_view.select_script_by_id(self._current_script.id)
+                    finally:
+                        self.catalog_view.table.blockSignals(False)
+                return
+            self.right_stack.setCurrentIndex(0)
+
         self._current_script = script
         self.script_title_label.setText(script.title)
         self.category_chip.setText(script.category)
@@ -1029,6 +1215,7 @@ class ScriptsWorkspaceWidget(QWidget):
         if script.id:
             history = self.repo.get_history_for_script(script.id)
             self.console_view.display_history(history)
+        self.script_changed.emit(script.relative_path)
 
     def _on_copy_raw_clicked(self) -> None:
         checked = self.catalog_view.get_checked_scripts()

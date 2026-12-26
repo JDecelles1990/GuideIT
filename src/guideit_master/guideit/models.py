@@ -32,6 +32,9 @@ class Playbook:
     section_order: list[str] = field(default_factory=list)
     body_markdown: str = ""
     triage_summary: str = ""
+    source: str = "bundled"
+    is_override: bool = False
+    file_path: str = ""
 
 
 @dataclass(slots=True)
@@ -43,6 +46,7 @@ class ValidationIssue:
     path: str
     message: str
     line: int | None = None
+    field: str = ""
 
     def to_dict(self) -> dict[str, object]:
         return asdict(self)
@@ -118,6 +122,9 @@ class SearchHit:
     subcategory: str = ""
     matched_reasons: list[str] = field(default_factory=list)
     linked_scripts: list[str] = field(default_factory=list)
+    source: str = "bundled"
+    is_override: bool = False
+    file_path: str = ""
 
     def to_dict(self) -> dict[str, object]:
         return asdict(self)

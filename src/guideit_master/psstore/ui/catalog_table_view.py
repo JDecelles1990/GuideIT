@@ -37,6 +37,8 @@ class CatalogTableView(NeonPanelFrame):
     toggle_sidebar_requested = Signal()
     open_scripts_folder_requested = Signal()
     checked_scripts_changed = Signal(list)  # list[ScriptRecord]
+    new_script_requested = Signal()
+    edit_script_requested = Signal()
 
     def __init__(
         self,
@@ -81,6 +83,27 @@ class CatalogTableView(NeonPanelFrame):
         )
         self.open_folder_btn.clicked.connect(self.open_scripts_folder_requested.emit)
         header_layout.addWidget(self.open_folder_btn)
+
+        self.new_script_btn = QPushButton("+ New")
+        self.new_script_btn.setToolTip(
+            "Create a new PowerShell 5.1 script with contract linter & SKILL.md"
+        )
+        self.new_script_btn.setStyleSheet(
+            "font-size: 11px; padding: 4px 8px; font-weight: 600;"
+        )
+        self.new_script_btn.clicked.connect(self.new_script_requested.emit)
+        header_layout.addWidget(self.new_script_btn)
+
+        self.edit_script_btn = QPushButton("✏ Edit")
+        self.edit_script_btn.setToolTip(
+            "Edit the selected PowerShell script (saves user override in user_scripts/)"
+        )
+        self.edit_script_btn.setStyleSheet(
+            "font-size: 11px; padding: 4px 8px; font-weight: 500;"
+        )
+        self.edit_script_btn.setEnabled(False)
+        self.edit_script_btn.clicked.connect(self.edit_script_requested.emit)
+        header_layout.addWidget(self.edit_script_btn)
 
         self.header_label = AnimatedGradientLabel(
             "SCRIPT CATALOG", SCRIPTS_PALETTE, self._neon_clock, self
@@ -197,11 +220,23 @@ class CatalogTableView(NeonPanelFrame):
             self.toggle_sidebar_btn.setToolTip("Restore Categories & Filters sidebar (Ctrl+B)")
 
     def set_scripts(self, scripts: list[ScriptRecord]) -> None:
+        selected_path: str | None = None
+        selected_items = self.table.selectedItems()
+        if selected_items:
+            row_item = self.table.item(selected_items[0].row(), 0)
+            if row_item:
+                selected_script = row_item.data(Qt.ItemDataRole.UserRole)
+                if selected_script:
+                    selected_path = selected_script.relative_path
+
         self._scripts = list(scripts)
         self.count_badge.setText(
             f"{len(self._scripts)} script{'s' if len(self._scripts) != 1 else ''}"
         )
-        self._populate_rows(self._sorted_scripts(self._scripts))
+        self._populate_rows(
+            self._sorted_scripts(self._scripts),
+            preserve_selected_path=selected_path,
+        )
 
     def _sorted_scripts(self, scripts: list[ScriptRecord]) -> list[ScriptRecord]:
         if self._sort_column is None:
@@ -474,13 +509,17 @@ class CatalogTableView(NeonPanelFrame):
     def _on_selection_changed(self) -> None:
         selected_rows = self.table.selectedItems()
         if not selected_rows:
+            self.edit_script_btn.setEnabled(False)
             return
         row = selected_rows[0].row()
         item = self.table.item(row, 0)
         if item:
             script = item.data(Qt.ItemDataRole.UserRole)
             if script:
+                self.edit_script_btn.setEnabled(True)
                 self.script_selected.emit(script)
+                return
+        self.edit_script_btn.setEnabled(False)
 
     def select_script_by_id(self, script_id: int) -> None:
         for row in range(self.table.rowCount()):

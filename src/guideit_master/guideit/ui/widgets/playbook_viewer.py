@@ -86,6 +86,7 @@ class PlaybookViewer(NeonPanelFrame):
     select_scripts_batch_requested = Signal(list)
     run_script_requested = Signal(str, dict)
     pin_toggled = Signal(str)
+    playbook_changed = Signal(str)
 
     def __init__(self, parent=None, *, neon_clock: NeonFxClock | None = None) -> None:
         super().__init__(PLAYBOOKS_PALETTE, neon_clock, parent=parent)
@@ -245,6 +246,7 @@ class PlaybookViewer(NeonPanelFrame):
         layout.addStretch(1)
 
         self._replace_scroll_widget(container)
+        self.playbook_changed.emit("")
 
     def display_playbook(
         self,
@@ -307,6 +309,7 @@ class PlaybookViewer(NeonPanelFrame):
         root_layout.addStretch(1)
         self._replace_scroll_widget(container)
         self.scroll_area.verticalScrollBar().setValue(0)
+        self.playbook_changed.emit(self.current_playbook_id)
 
     def _build_header_card(
         self,
@@ -344,6 +347,15 @@ class PlaybookViewer(NeonPanelFrame):
             "font-family: 'Cascadia Mono', 'Consolas', monospace; font-size: 12px; font-weight: 700;"
         )
         top_row.addWidget(id_lbl)
+
+        if record.get("is_override"):
+            ovr_lbl = QLabel("OVERRIDE", card)
+            ovr_lbl.setObjectName("overrideBadge")
+            ovr_lbl.setToolTip("User overlay file overrides the bundled playbook")
+            top_row.addWidget(ovr_lbl)
+        elif record.get("source") == "user":
+            usr_lbl = _pill_label("USER PLAYBOOK", "#064E3B", "#10B981", "#6EE7B7", card)
+            top_row.addWidget(usr_lbl)
 
         subject_text = str(record.get("subject", ""))
         if subcategory_label:
@@ -927,6 +939,13 @@ class PlaybookViewer(NeonPanelFrame):
         self.status_message.emit(status)
 
     def _open_markdown_file(self, rel_path: str) -> None:
+        raw_fp = str((self.current_record or {}).get("file_path", "") or "").strip()
+        if raw_fp:
+            disk_path = Path(raw_fp).resolve()
+            if disk_path.exists():
+                QDesktopServices.openUrl(QUrl.fromLocalFile(str(disk_path)))
+                self.status_message.emit(f"Opened {disk_path.name}")
+                return
         if self._root_dir is None or not rel_path:
             return
         full_path = (self._root_dir / rel_path).resolve()

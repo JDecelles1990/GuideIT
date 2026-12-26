@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QListWidget,
     QListWidgetItem,
+    QMenu,
     QPushButton,
     QSizePolicy,
     QStackedWidget,
@@ -96,6 +97,11 @@ class _ResultCardWidget(NeonCardWidget):
         if hit.requires_admin:
             top.addWidget(_make_badge("ADMIN", "#251E35", "#6D28D9", "#DDD6FE", self))
 
+        if hit.is_override:
+            top.addWidget(_make_badge("OVERRIDE", "#3B220B", "#F59E0B", "#FCD34D", self))
+        elif hit.source == "user":
+            top.addWidget(_make_badge("USER", "#064E3B", "#10B981", "#6EE7B7", self))
+
         top.addStretch(1)
         layout.addLayout(top)
 
@@ -158,6 +164,8 @@ class ResultsList(NeonPanelFrame):
     """Ranked FTS5 search results pane with [NO PLAYBOOK MATCH] empty-state card."""
 
     playbook_selected = Signal(str)
+    edit_playbook_requested = Signal(str)
+    new_playbook_requested = Signal()
     reset_requested = Signal()
 
     def __init__(self, parent=None, *, neon_clock: NeonFxClock | None = None) -> None:
@@ -208,6 +216,8 @@ class ResultsList(NeonPanelFrame):
         self.results_widget.setVerticalScrollBar(self._v_scroll)
         self.results_widget.setHorizontalScrollBar(self._h_scroll)
         self.results_widget.viewport().installEventFilter(self)
+        self.results_widget.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.results_widget.customContextMenuRequested.connect(self._show_context_menu)
         self.results_widget.currentItemChanged.connect(self._on_current_item_changed)
         self.stack.addWidget(self.results_widget)
 
@@ -407,6 +417,20 @@ class ResultsList(NeonPanelFrame):
                 self._sync_selected_cards()
                 return True
         return False
+
+    def _show_context_menu(self, pos) -> None:
+        item = self.results_widget.itemAt(pos)
+        menu = QMenu(self)
+        pb_id = str(item.data(Qt.ItemDataRole.UserRole)) if item is not None else ""
+        if pb_id:
+            edit_action = menu.addAction("✎ Edit Playbook (Ctrl+E)")
+            edit_action.triggered.connect(
+                lambda _checked=False, target=pb_id: self.edit_playbook_requested.emit(target)
+            )
+            menu.addSeparator()
+        new_action = menu.addAction("＋ New Playbook (Ctrl+N)")
+        new_action.triggered.connect(self.new_playbook_requested.emit)
+        menu.exec(self.results_widget.viewport().mapToGlobal(pos))
 
     def selected_playbook_id(self) -> str | None:
         item = self.results_widget.currentItem()

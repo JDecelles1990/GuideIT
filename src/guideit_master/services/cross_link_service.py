@@ -206,6 +206,26 @@ class CrossLinkService:
         """Clear cached reverse Script -> Playbook mappings."""
         self._reverse_cache = None
 
+    @property
+    def psstore_db_path(self) -> Path | None:
+        """Return resolved filesystem path to PowerShellStore SQLite DB when file-backed."""
+        if self.catalog_repo is None:
+            return None
+        raw_path = getattr(self.catalog_repo, "db_path", None)
+        if not raw_path or str(raw_path) == ":memory:":
+            return None
+        return Path(raw_path).resolve()
+
+    def list_available_scripts(self) -> list[LinkedScriptSummary]:
+        """Return all cataloged PowerShellStore scripts as UI-agnostic summaries."""
+        if self.catalog_repo is None:
+            return []
+        try:
+            records = self.catalog_repo.get_all_scripts()
+        except Exception:
+            return []
+        return [script_record_to_summary(rec) for rec in records]
+
     def get_scripts_for_paths(
         self,
         relative_paths: list[str],

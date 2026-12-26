@@ -130,6 +130,8 @@ def _infer_root_dir(db_path: Path, root_dir: Path | None) -> Path | None:
 def ensure_index_current(
     root_dir: Path | None = None,
     db_path: Path | None = None,
+    *,
+    user_playbooks_dir: Path | None = None,
 ) -> Path:
     """Verify the SQLite index exists and matches SCHEMA_VERSION, rebuilding if needed."""
     resolved_root = (root_dir if root_dir is not None else get_bundle_dir()).resolve()
@@ -146,7 +148,11 @@ def ensure_index_current(
                     "SELECT value FROM index_meta WHERE key = 'source_hash'"
                 ).fetchone()
                 cols = {row[1] for row in conn.execute("PRAGMA table_info(playbooks)").fetchall()}
-                expected_hash = compute_corpus_hash(resolved_root)
+                expected_hash = compute_corpus_hash(
+                    resolved_root,
+                    db_path=db_path,
+                    user_playbooks_dir=user_playbooks_dir,
+                )
                 if (
                     ver_row is None
                     or str(ver_row[0]) != SCHEMA_VERSION
@@ -154,13 +160,20 @@ def ensure_index_current(
                     or str(hash_row[0]) != expected_hash
                     or "subcategory" not in cols
                     or "linked_scripts_json" not in cols
+                    or "source" not in cols
+                    or "is_override" not in cols
+                    or "file_path" not in cols
                 ):
                     needs_build = True
         except sqlite3.DatabaseError:
             needs_build = True
 
     if needs_build:
-        build_index(resolved_root, db_path=target_db)
+        build_index(
+            resolved_root,
+            db_path=target_db,
+            user_playbooks_dir=user_playbooks_dir,
+        )
     return target_db
 
 
@@ -253,6 +266,9 @@ def _row_to_hit(
             if "linked_scripts_json" in row.keys()
             else []
         ),
+        source=str(row["source"]) if "source" in row.keys() else "bundled",
+        is_override=bool(row["is_override"]) if "is_override" in row.keys() else False,
+        file_path=str(row["file_path"]) if "file_path" in row.keys() else "",
     )
 
 
@@ -551,6 +567,9 @@ def get_playbook_by_id(db_path: Path, playbook_id: str) -> dict[str, object] | N
         ),
         "triage_summary": str(row["triage_summary"]),
         "body_markdown": str(row["body_markdown"]),
+        "source": str(row["source"]) if "source" in row.keys() else "bundled",
+        "is_override": bool(row["is_override"]) if "is_override" in row.keys() else False,
+        "file_path": str(row["file_path"]) if "file_path" in row.keys() else "",
     }
 
 
@@ -633,3 +652,106 @@ def get_playbook_script_links(db_path: Path) -> list[dict[str, object]]:
             }
         )
     return results
+
+
+def get_all_playbook_ids(db_path: Path) -> set[str]:
+    """Return all indexed playbook IDs from SQLite."""
+    if not db_path.is_file():
+        return set()
+    with closing(sqlite3.connect(str(db_path))) as conn:
+        return {str(row[0]) for row in conn.execute("SELECT id FROM playbooks").fetchall()}
+
+
+def query_playbook_manifest_rows(
+    db_path: Path,
+    *,
+    exclude_id: str = "",
+    max_items: int = 120,
+    filtered_limit: int = 30,
+    fts_expr: str = "",
+    pinned_ids: list[str] | None = None,
+) -> list[dict[str, object]]:
+    """Return bounded playbook manifest rows, using FTS5 pre-filtering above ``max_items``."""
+    if not db_path.is_file():
+        return []
+
+    def _row_to_dict(row: sqlite3.Row) -> dict[str, object]:
+        try:
+            tags = [str(t) for t in json.loads(row["tags_json"] or "[]")]
+        except (TypeError, json.JSONDecodeError):
+            tags = []
+        return {
+            "id": str(row["id"]),
+            "domain": str(row["domain"]),
+            "title": str(row["title"]),
+            "tags": tags,
+            "triage_summary": str(row["triage_summary"] or ""),
+        }
+
+    self_id = (exclude_id or "").strip()
+    pins = [pid.strip() for pid in (pinned_ids or []) if pid.strip() and pid.strip() != self_id]
+
+    with closing(sqlite3.connect(str(db_path))) as conn:
+        conn.row_factory = sqlite3.Row
+        total_other = int(
+            conn.execute("SELECT COUNT(*) FROM playbooks WHERE id != ?", (self_id,)).fetchone()[0]
+        )
+        if total_other <= max_items:
+            rows = conn.execute(
+                "SELECT id, domain, title, tags_json, triage_summary "
+                "FROM playbooks WHERE id != ? ORDER BY id ASC",
+                (self_id,),
+            ).fetchall()
+            return [_row_to_dict(r) for r in rows]
+
+        items_by_id: dict[str, dict[str, object]] = {}
+        if pins:
+            placeholders = ",".join("?" for _ in pins)
+            pin_rows = conn.execute(
+                f"SELECT id, domain, title, tags_json, triage_summary "
+                f"FROM playbooks WHERE id IN ({placeholders}) AND id != ?",
+                [*pins, self_id],
+            ).fetchall()
+            for row in pin_rows:
+                item = _row_to_dict(row)
+                items_by_id[str(item["id"])] = item
+
+        fts_rows: list[sqlite3.Row] = []
+        if fts_expr:
+            try:
+                fts_rows = conn.execute(
+                    """
+                    SELECT p.id, p.domain, p.title, p.tags_json, p.triage_summary
+                    FROM playbooks_fts
+                    JOIN playbooks p ON p.id = playbooks_fts.id
+                    WHERE playbooks_fts MATCH ? AND p.id != ?
+                    ORDER BY bm25(playbooks_fts, 10.0, 12.0, 8.0, 6.0, 6.0, 5.0, 3.0, 1.0) ASC
+                    LIMIT ?
+                    """,
+                    (fts_expr, self_id, max(0, int(filtered_limit))),
+                ).fetchall()
+            except sqlite3.OperationalError:
+                fts_rows = []
+
+        if not fts_rows:
+            fts_rows = conn.execute(
+                "SELECT id, domain, title, tags_json, triage_summary "
+                "FROM playbooks WHERE id != ? ORDER BY id ASC LIMIT ?",
+                (self_id, max(0, int(filtered_limit))),
+            ).fetchall()
+
+        for row in fts_rows:
+            item = _row_to_dict(row)
+            items_by_id.setdefault(str(item["id"]), item)
+
+        ordered: list[dict[str, object]] = []
+        seen: set[str] = set()
+        for pid in pins:
+            if pid in items_by_id and pid not in seen:
+                ordered.append(items_by_id[pid])
+                seen.add(pid)
+        for pid in sorted(items_by_id.keys()):
+            if pid not in seen:
+                ordered.append(items_by_id[pid])
+                seen.add(pid)
+        return ordered

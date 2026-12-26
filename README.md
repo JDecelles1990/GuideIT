@@ -2,6 +2,12 @@
 
 A unified, offline-capable **Python 3.11+ / PySide6 / SQLite** Windows desktop workstation combining **PowerShellStore** (production Windows PowerShell 5.1 diagnostic & remediation workstation) and **GuideIT** (L1–L3 bilingual EN/FR troubleshooting playbook library).
 
+<p align="center">
+  <img src="docs/screenshots/hero.png" alt="GuideIT Master Split View — Bilingual playbook paired with live PowerShell script workstation" width="100%" />
+  <br />
+  <sub><b>Split View (<code>Alt+3</code>)</b> — Bilingual playbook on the left paired with its linked PowerShell diagnostic runner and synthetic demo evidence on the right.</sub>
+</p>
+
 > **Build Status:** **Phase 4 Complete** — Unified root project scaffolding, PyInstaller-ready `paths.py` with writable `user_scripts/` overlay support, `AppEventBus`, `UnifiedShellWindow` (Playbooks | Scripts | Split View, Unified Omnibox `Ctrl+Shift+K`, tray, global `Win+F8` hotkey, opacity slider, and cyber-aurora frosted-glass UI), the **PowerShellStore** Windows PowerShell 5.1 workstation, the **GuideIT** bilingual (EN/FR) troubleshooting library, bidirectional `linked_scripts` / `psstore://` / `📘 Used in Playbooks` cross-linking, `guideit_master.spec`, and cross-PowerShell `build.ps1` (`-VerifyOnly` / `-Package`) are implemented and verified.
 
 ---
@@ -20,6 +26,41 @@ A unified, offline-capable **Python 3.11+ / PySide6 / SQLite** Windows desktop w
 - **Dynamic Parameter Forms & Dual-Mode Clipboard:** Generates typed controls (`string`, `int` with bounds, `bool`) from `.PSSTORE_META.params`, preserves parameter edits across selections, and copies either **Raw Script** (`Ctrl+Shift+C`) or **RMM-Ready Script** (`Ctrl+Shift+R`, in-memory `param()` default injection).
 - **Local Testing Sandbox & Rich-Text Ticket Reports:** Non-blocking `QProcess` execution with live stdout/stderr streaming, per-script `QTimer` timeouts, remediation safety gates, UAC elevation prompts, SQLite **Run History**, Rich-Text HTML + Markdown clipboard copy (`Ctrl+Shift+T`), and standalone `.html` audit export (`Ctrl+S`).
 - **PyInstaller Onedir Packaging & Dual-Shell Build Pipeline (`guideit_master.spec` + `build.ps1`):** Clean separation between read-only bundled assets (`get_bundle_dir()`) and writable user data (`get_user_data_dir()` → `data/` in dev, `%LOCALAPPDATA%\GuideIT_Master` when frozen, or `GUIDEIT_DATA_DIR` override), with automated `--smoke-test` verification for frozen builds.
+
+---
+
+## 📸 Screenshots
+
+<table>
+  <tr>
+    <td width="50%" valign="top" align="center">
+      <img src="docs/screenshots/playbooks.png" alt="GuideIT Playbooks Mode with domain filter, Quick Access favorites, and linked scripts" width="100%" />
+      <br />
+      <b>Playbooks Mode (<code>Alt+1</code>)</b><br />
+      <sub>Domain &amp; tier facets, pinned Quick Access pills, bilingual metadata, and linked PowerShell cards.</sub>
+    </td>
+    <td width="50%" valign="top" align="center">
+      <img src="docs/screenshots/scripts_workstation.png" alt="PowerShellStore Script Workstation showing typed parameters, Used in Playbooks pills, and structured results" width="100%" />
+      <br />
+      <b>Scripts Workstation (<code>Alt+2</code>)</b><br />
+      <sub>Dynamic parameter forms, reverse <code>Used in Playbooks</code> links, and sanitized demo evidence.</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top" align="center">
+      <img src="docs/screenshots/unified_search.png" alt="Unified EN/FR Omnibox searching playbooks and boosted PowerShell scripts" width="100%" />
+      <br />
+      <b>Unified Omnibox (<code>Ctrl+Shift+K</code>)</b><br />
+      <sub>Bilingual EN/FR FTS5 search with taxonomy expansion across playbooks and linked scripts.</sub>
+    </td>
+    <td width="50%" valign="top" align="center">
+      <img src="docs/screenshots/resources_dialog.png" alt="Searchable Useful Websites and External Tools directory" width="100%" />
+      <br />
+      <b>External Tools Directory (<code>Ctrl+T</code>)</b><br />
+      <sub>Searchable catalog of curated MSP &amp; Data Center lookup tools with one-click copy/open.</sub>
+    </td>
+  </tr>
+</table>
 
 ---
 
@@ -50,6 +91,13 @@ Drop custom `.PSSTORE_META`-compliant `.ps1` scripts into:
 - **Frozen `.exe` Build:** `%LOCALAPPDATA%\GuideIT_Master\user_scripts\` (opened directly by `Ctrl+O` when frozen)
 
 Custom scripts placed directly in `user_scripts/` default to the `Custom` category (unless `"category"` is specified in `.PSSTORE_META`), and scripts placed in matching `NN_Category/Verb-Noun.ps1` paths cleanly override bundled scripts without touching read-only `_MEIPASS` bundle files.
+
+### Playbook Editor & Optional Local Ollama AI
+- Open the right-pane **Playbook Editor** via `Ctrl+N` (**New Playbook**) or `Ctrl+E` (**Edit Playbook**). New playbooks and overrides save atomically to `data/user_playbooks/` (or `%LOCALAPPDATA%\GuideIT_Master\user_playbooks\` when frozen) and update `guideit.db` FTS5 immediately.
+- When local Ollama is running (`http://127.0.0.1:11434`, model `qwen3.5:4b`), the editor enables non-destructive **per-section `✨ Enhance`**, **`✨ Suggest Tags & Links`** (with opt-in **Queue reciprocal link on Save**), **`🌐 Generate EN/FR`**, and **`📋 Draft from Notes`** — applying edits via `QTextCursor` edit blocks so `Ctrl+Z` reverses them in one step. When Ollama is offline, only AI buttons are disabled and manual editing stays 100% functional.
+- Optional environment overrides:
+  - `GUIDEIT_OLLAMA_URL` (default `http://127.0.0.1:11434`)
+  - `GUIDEIT_OLLAMA_MODEL` (default `qwen3.5:4b`)
 
 ### Verification, CLI Tools & PyInstaller Packaging (`build.ps1`)
 ```powershell
@@ -136,6 +184,9 @@ Standard text-editing shortcuts (`Ctrl+C`, `Ctrl+V`, `Ctrl+X`, `Ctrl+A`, `Ctrl+Z
 | `Alt+Left` | In-App | **Back to Previous Playbook** (`navigate_back`) | Steps back through visited playbooks after clicking related `[id-NNN]` pills or inline `guideit://` links. |
 | `Ctrl+Shift+B` | In-App | **Copy Linked Read-Only Bundle** (`_shortcut_copy_linked_readonly_bundle`) | Context-aware in Playbooks (`Alt+1`) and Split View (`Alt+3`): bundles 2+ linked `read_only` scripts on the active playbook into one RMM-ready PowerShell 5.1 `& { ... }` clipboard bundle while strictly excluding remediation scripts. |
 | `Ctrl+D` | In-App | **Pin / Unpin Favorite** (`_shortcut_toggle_pin_favorite`) | Context-aware: pins or unpins the active playbook (`Playbooks` / `Split View`) or selected script (`Scripts` / focused right pane) in persistent `user_state.json` Favorites. |
+| `Ctrl+N` | In-App | **New Playbook** (`open_new_playbook_editor`) | Switches to Playbooks mode if needed and opens `PlaybookEditorForm` on right-pane stack index `1` for creating a new playbook in `user_playbooks/`. |
+| `Ctrl+E` | In-App | **Edit Selected Playbook** (`open_edit_playbook_editor`) | Opens the currently selected playbook inside `PlaybookEditorForm` (creates a user overlay override when editing a bundled playbook in frozen or default mode). |
+| `Ctrl+Shift+S` | Editor (`PlaybookEditorForm`) | **Save Playbook** (`trigger_save`) | Editor-scoped (`WidgetWithChildrenShortcut`): validates schema, PII, and cross-links, writes atomically to `user_playbooks/` (or repo `playbooks/` in dev), upserts into FTS5, and refreshes UI without overriding global `Ctrl+S` (Save Report). |
 
 ### Script Actions & Parameters
 | Shortcut | Scope | Action / Function | Behavior & Notes |
@@ -164,6 +215,21 @@ Standard text-editing shortcuts (`Ctrl+C`, `Ctrl+V`, `Ctrl+X`, `Ctrl+A`, `Ctrl+Z
 | `Ctrl+-` | In-App | **Decrease Window Opacity** (`_adjust_opacity(-5)`) | Lowers `UnifiedShellWindow` opacity by `-5%` (clamped at `60%`). |
 | `Ctrl+0` | In-App | **Reset Window Opacity** (`_reset_opacity`) | Restores `UnifiedShellWindow` opacity immediately to `100%`. |
 | `Ctrl+Q` | In-App | **Quit GuideIT Master** (`quit_application`) | Unregisters `Win+F8`, hides the tray icon, and exits completely (bypasses minimize-to-tray). |
+
+---
+
+## 📄 Editable `SKILL.md` Authoring & `+ New Script` Editor
+
+Both the **Playbooks (`+ New` / `Edit`)** form and the **Scripts (`+ New` / `Edit`)** editor include a reusable `SkillActionBar` powered by bundled default templates under `templates/skills/` and writable user overrides + immutable version history under `data/user_skills/` (`%LOCALAPPDATA%\GuideIT_Master\user_skills\` when frozen, honoring `GUIDEIT_DATA_DIR`):
+
+- **Playbook `SKILL.md` (`playbook_form_skill`):**
+  - Copy or download the active `SKILL.md` for external AI tools, or click **✏ Edit & History** to edit instructions, view unified diffs, restore older revisions, or revert to the bundled default.
+  - Edits to Playbook `SKILL.md` automatically feed into local Ollama (`Draft from Notes` & `Enhance Section`) prompts.
+  - Click **📥 Paste AI Output → Fill Form** inside `PlaybookEditorForm` to parse Canonical GuideIT Markdown (YAML frontmatter + exact `##` headings + `- **EN:**` / `- **FR:**` snippets) straight into every form field with automatic Domain+Subcategory 100-series ID assignment.
+- **PowerShell `SKILL.md` (`powershell_script_skill`) & `+ New Script` Editor:**
+  - Click **+ New** or **✏ Edit** in the Scripts catalog header to open `ScriptEditorWidget` inside the right pane (`QStackedWidget`, zero reparenting across `Alt+1`/`Alt+2`/`Alt+3`).
+  - Copy, download, or edit & version the PowerShell Contract `SKILL.md` covering `.PSSTORE_META`, injectable `param()`, dual table+JSON envelope, and all 8 multi-script `& { ... }` batch-safety rules.
+  - Use **🧩 Generate Skeleton**, **📥 Paste AI Script**, live debounced contract linting, and **✓ Check PS 5.1 AST** before saving atomically to `user_scripts/` (or `powershell_scripts/` in non-frozen dev mode) with automatic catalog sync and **↩ Revert to Bundled** support for overrides.
 
 ---
 

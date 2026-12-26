@@ -53,6 +53,8 @@ def close_shell_window(window: UnifiedShellWindow) -> None:
         return
     try:
         window._force_quit = True
+        if hasattr(window, "shutdown_ollama"):
+            window.shutdown_ollama()
         if hasattr(window, "playbooks_workspace") and hasattr(
             window.playbooks_workspace, "shutdown_workers"
         ):
@@ -112,11 +114,14 @@ def shell_window_factory(
         playbooks_root_dir: Path | None = None,
         guideit_db: Path | None = None,
         initial_mode: int = MODE_SCRIPTS,
+        initial_domain: str | None = None,
+        initial_search: str | None = None,
         startup_service: object | None = None,
         hotkey_manager: object | None = None,
         event_bus: AppEventBus | None = None,
         user_state_service: UserStateService | None = None,
         user_scripts_dir: Path | None = None,
+        ollama_client: object | None = None,
     ) -> UnifiedShellWindow:
         nonlocal counter
         counter += 1
@@ -144,7 +149,10 @@ def shell_window_factory(
             user_state_service=effective_user_state,
             playbooks_root_dir=playbooks_root_dir,
             guideit_db_path=guideit_db if guideit_db is not None else guideit_db_path,
+            ollama_client=ollama_client,
             initial_mode=initial_mode,
+            initial_domain=initial_domain,
+            initial_search=initial_search,
         )
         created.append(win)
         qapp.processEvents()

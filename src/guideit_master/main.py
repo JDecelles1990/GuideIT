@@ -12,6 +12,7 @@ from PySide6.QtGui import QFont
 from PySide6.QtWidgets import QApplication
 
 from guideit_master.guideit.search import get_domain_and_subcategory_counts
+from guideit_master.guideit.taxonomy_bridge import sanitize_search_query
 from guideit_master.paths import (
     get_bundle_dir,
     get_logs_dir,
@@ -19,6 +20,7 @@ from guideit_master.paths import (
     get_user_data_dir,
     is_frozen,
 )
+from guideit_master.psstore.services.hotkey_service import bring_window_to_foreground
 from guideit_master.ui.backdrop_fx import BACKDROP_FX_PROPERTY
 from guideit_master.ui.effects import install_button_fx
 from guideit_master.ui.shell_window import MODE_SPLIT, UnifiedShellWindow
@@ -74,12 +76,31 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="Run automated startup/bundle/DB verification, write smoke_test_result.json, and exit.",
     )
-    return parser.parse_args(argv)
+    parser.add_argument(
+        "--domain",
+        type=str,
+        default=None,
+        help="Open Playbooks filtered to a domain ID, 2-digit code, or bridge subject ID.",
+    )
+    parser.add_argument(
+        "--search",
+        type=str,
+        default=None,
+        help="Seed the Playbooks search bar on startup with a UTF-8 query string.",
+    )
+    args = parser.parse_args(argv)
+    cleaned_domain = sanitize_search_query(args.domain)
+    cleaned_search = sanitize_search_query(args.search)
+    args.domain = cleaned_domain or None
+    args.search = cleaned_search or None
+    return args
 
 
 def _close_window_cleanly(window: UnifiedShellWindow, app: QApplication) -> None:
     """Shut down background workers, hotkeys, FX timers, and tray icon cleanly."""
     window._force_quit = True
+    if hasattr(window, "shutdown_ollama"):
+        window.shutdown_ollama()
     if hasattr(window, "playbooks_workspace") and hasattr(
         window.playbooks_workspace, "shutdown_workers"
     ):
@@ -267,15 +288,23 @@ def run_smoke_test(app: QApplication) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     file_handler = configure_logging()
+    logger = logging.getLogger(__name__)
+    raw_argv = sys.argv[1:] if argv is None else list(argv)
     try:
-        args = parse_args(argv)
+        logger.info("GuideIT Master starting (frozen=%s, argv=%r)", is_frozen(), raw_argv)
+        try:
+            args = parse_args(argv)
+        except SystemExit as exc:
+            logger.error("Argument parsing exited with code %r for argv=%r", exc.code, raw_argv)
+            raise
         start_hidden = bool(args.startup or args.minimized or args.tray)
 
         app = QApplication.instance() or QApplication(sys.argv)
         app.setApplicationName("GuideIT Master")
         app.setQuitOnLastWindowClosed(False)
         app.setFont(QFont("Segoe UI", 10))
-        app.setStyleSheet(DARK_THEME_QSS)
+        if app.styleSheet() != DARK_THEME_QSS:
+            app.setStyleSheet(DARK_THEME_QSS)
 
         install_button_fx(app)
         install_tooltip_fx(app)
@@ -283,7 +312,13 @@ def main(argv: list[str] | None = None) -> int:
         if args.smoke_test:
             return run_smoke_test(app)
 
-        window = UnifiedShellWindow()
+        if args.domain is not None or args.search is not None:
+            window = UnifiedShellWindow(
+                initial_domain=args.domain,
+                initial_search=args.search,
+            )
+        else:
+            window = UnifiedShellWindow()
         if start_hidden:
             if hasattr(window, "tray_icon") and window.tray_icon.isVisible():
                 window.hide()
@@ -291,6 +326,13 @@ def main(argv: list[str] | None = None) -> int:
                 window.showMinimized()
         else:
             window.showMaximized()
+            if args.domain is not None or args.search is not None:
+                try:
+                    window.raise_()
+                    window.activateWindow()
+                    bring_window_to_foreground(int(window.winId()))
+                except Exception as exc:
+                    logger.warning("Could not bring deep-linked window to foreground: %s", exc)
 
         return app.exec()
     finally:

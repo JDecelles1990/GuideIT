@@ -12,17 +12,29 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QMessageBox,
     QPlainTextEdit,
     QPushButton,
     QScrollArea,
     QSizePolicy,
     QSplitter,
+    QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
 
 from guideit_master.core.event_bus import AppEventBus
+from guideit_master.guideit.indexer import (
+    remove_or_restore_playbook_in_index,
+    upsert_playbook_in_index,
+)
 from guideit_master.guideit.models import IndexStats, ValidationReport
+from guideit_master.guideit.playbook_serializer import (
+    apply_reciprocal_playbook_links,
+    parse_playbook_md,
+    revert_playbook_override,
+    save_playbook_draft,
+)
 from guideit_master.guideit.search import (
     ensure_index_current,
     get_domain_and_subcategory_counts,
@@ -32,23 +44,31 @@ from guideit_master.guideit.search import (
     search_playbooks,
 )
 from guideit_master.guideit.taxonomy import DomainSpec, load_taxonomy
+from guideit_master.guideit.taxonomy_bridge import (
+    resolve_domain_deeplink,
+    sanitize_search_query,
+)
 from guideit_master.guideit.ui.theme import ACCENT, TEXT_DIM, TEXT_MUTED
 from guideit_master.guideit.ui.widgets import (
     FilterSidebar,
+    PlaybookEditorForm,
     PlaybookViewer,
     ResourcesDialog,
     ResultsList,
 )
 from guideit_master.guideit.ui.workers import ReindexWorker
 from guideit_master.guideit.validator import validate_repository
+from guideit_master.models.playbook_editor_schemas import PlaybookDraft
 from guideit_master.paths import (
     get_bundle_dir,
     get_guideit_db_path,
     get_playbooks_dir,
     get_taxonomy_dir,
+    get_user_playbooks_dir,
     is_frozen,
 )
 from guideit_master.services.cross_link_service import CrossLinkService, LinkedScriptSummary
+from guideit_master.services.playbook_ollama_service import PlaybookOllamaService
 from guideit_master.services.user_state_service import UserStateService
 from guideit_master.ui.neon_fx import NeonAnimatedScrollBar, NeonFxClock
 
@@ -109,9 +129,11 @@ class PlaybooksWorkspaceWidget(QWidget):
         self,
         root_dir: Path | None = None,
         db_path: Path | None = None,
+        user_playbooks_dir: Path | None = None,
         event_bus: AppEventBus | None = None,
         cross_link_service: CrossLinkService | None = None,
         user_state_service: UserStateService | None = None,
+        playbook_ollama_service: PlaybookOllamaService | None = None,
         embedded_in_shell: bool = False,
         reindex_debounce_ms: int = 500,
         neon_clock: NeonFxClock | None = None,
@@ -121,6 +143,12 @@ class PlaybooksWorkspaceWidget(QWidget):
         self._neon_clock = neon_clock if neon_clock is not None else NeonFxClock(parent=self)
         self.root_dir = (root_dir if root_dir is not None else get_bundle_dir()).resolve()
         self.db_path = db_path.resolve() if db_path is not None else get_guideit_db_path()
+        if user_playbooks_dir is not None:
+            self.user_playbooks_dir = user_playbooks_dir.resolve()
+        elif db_path is not None:
+            self.user_playbooks_dir = (self.db_path.parent / "user_playbooks").resolve()
+        else:
+            self.user_playbooks_dir = get_user_playbooks_dir()
         self.event_bus = event_bus
         self.cross_link_service = cross_link_service
         if user_state_service is not None:
@@ -132,6 +160,7 @@ class PlaybooksWorkspaceWidget(QWidget):
         else:
             self.user_state_service = UserStateService()
         self._embedded_in_shell = bool(embedded_in_shell)
+        self._playbook_ollama_service = playbook_ollama_service
 
         self._compact_mode = False
         self._sidebar_expanded = True
@@ -148,12 +177,18 @@ class PlaybooksWorkspaceWidget(QWidget):
         self._titles_by_id: dict[str, str] = {}
         self._index_status_text = ""
         self._favorites_strip_collapsed = False
+        self._suppress_dirty_guard = False
+        self._last_selected_id: str | None = None
         self.favorite_playbook_buttons: dict[str, QPushButton] = {}
         self.recent_playbook_buttons: dict[str, QPushButton] = {}
 
         self.setWindowTitle("GuideIT — MSP Troubleshooting Playbooks (L1–L3)")
 
-        self.db_path = ensure_index_current(self.root_dir, db_path=self.db_path)
+        self.db_path = ensure_index_current(
+            self.root_dir,
+            db_path=self.db_path,
+            user_playbooks_dir=self.user_playbooks_dir,
+        )
         self._load_domain_labels()
         self._build_ui()
         self._init_watcher()
@@ -185,12 +220,14 @@ class PlaybooksWorkspaceWidget(QWidget):
             self.filter_sidebar.split_scrollbars()
             + self.results_list.split_scrollbars()
             + self.viewer.split_scrollbars()
+            + self.editor.split_scrollbars()
         )
 
     def set_split_scroll_active(self, active: bool) -> None:
         self.filter_sidebar.set_split_scroll_active(active)
         self.results_list.set_split_scroll_active(active)
         self.viewer.set_split_scroll_active(active)
+        self.editor.set_split_scroll_active(active)
 
     def _emit_status(self, message: str, timeout_ms: int = 0) -> None:
         self.status_message_requested.emit(message, timeout_ms)
@@ -251,6 +288,21 @@ class PlaybooksWorkspaceWidget(QWidget):
             "Search EN/FR playbooks, symptoms, or error codes (Ctrl+K)"
         )
         top_layout.addWidget(self.search_input, stretch=1)
+
+        self.new_playbook_btn = QPushButton("＋ New", self.top_bar)
+        self.new_playbook_btn.setObjectName("newPlaybookButton")
+        self.new_playbook_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.new_playbook_btn.setToolTip("Create a new playbook in user_playbooks/ (Ctrl+N)")
+        self.new_playbook_btn.clicked.connect(self.open_new_playbook_editor)
+        top_layout.addWidget(self.new_playbook_btn)
+
+        self.edit_playbook_btn = QPushButton("✎ Edit", self.top_bar)
+        self.edit_playbook_btn.setObjectName("editPlaybookButton")
+        self.edit_playbook_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.edit_playbook_btn.setToolTip("Edit the selected playbook (Ctrl+E)")
+        self.edit_playbook_btn.setEnabled(False)
+        self.edit_playbook_btn.clicked.connect(lambda: self.open_edit_playbook_editor())
+        top_layout.addWidget(self.edit_playbook_btn)
 
         self.tools_button = QPushButton("Useful Tools (Ctrl+T)", self.top_bar)
         self.tools_button.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -342,11 +394,26 @@ class PlaybooksWorkspaceWidget(QWidget):
         self.expansion_bar.setVisible(False)
         main_layout.addWidget(self.expansion_bar)
 
-        # 3-pane splitter
+        # 3-pane splitter: left filters | middle catalog | right QStackedWidget (Viewer / Editor)
         self.splitter = QSplitter(Qt.Orientation.Horizontal, self)
         self.filter_sidebar = FilterSidebar(self.splitter, neon_clock=self._neon_clock)
         self.results_list = ResultsList(self.splitter, neon_clock=self._neon_clock)
-        self.viewer = PlaybookViewer(self.splitter, neon_clock=self._neon_clock)
+        self.right_stack = QStackedWidget(self.splitter)
+        self.right_stack.setObjectName("playbooksRightStack")
+
+        self.viewer = PlaybookViewer(self.right_stack, neon_clock=self._neon_clock)
+        self.editor = PlaybookEditorForm(
+            self.right_stack,
+            root_dir=self.root_dir,
+            db_path=self.db_path,
+            user_playbooks_dir=self.user_playbooks_dir,
+            cross_link_service=self.cross_link_service,
+            ollama_service=self._playbook_ollama_service,
+            neon_clock=self._neon_clock,
+        )
+        self.right_stack.addWidget(self.viewer)  # index 0
+        self.right_stack.addWidget(self.editor)  # index 1
+        self.right_stack.setCurrentIndex(0)
 
         self.splitter.setStretchFactor(0, 0)
         self.splitter.setStretchFactor(1, 0)
@@ -375,6 +442,12 @@ class PlaybooksWorkspaceWidget(QWidget):
         self.filter_sidebar.reset_requested.connect(self.reset_all)
         self.results_list.reset_requested.connect(self.reset_all)
         self.results_list.playbook_selected.connect(self._on_result_selected)
+        self.results_list.edit_playbook_requested.connect(self.open_edit_playbook_editor)
+        self.results_list.new_playbook_requested.connect(self.open_new_playbook_editor)
+        self.editor.save_requested.connect(self._on_editor_save_requested)
+        self.editor.revert_requested.connect(self._on_editor_revert_requested)
+        self.editor.cancel_requested.connect(self.request_cancel_editor)
+        self.viewer.playbook_changed.connect(self._sync_edit_button_enabled)
         self.viewer.related_playbook_clicked.connect(self.navigate_to_playbook)
         self.viewer.back_requested.connect(self.navigate_back)
         self.viewer.status_message.connect(lambda msg: self._emit_status(msg, 3000))
@@ -454,6 +527,12 @@ class PlaybooksWorkspaceWidget(QWidget):
 
         pin_sc = QShortcut(QKeySequence("Ctrl+D"), self)
         pin_sc.activated.connect(self.toggle_current_playbook_favorite)
+
+        new_pb_sc = QShortcut(QKeySequence("Ctrl+N"), self)
+        new_pb_sc.activated.connect(self.open_new_playbook_editor)
+
+        edit_pb_sc = QShortcut(QKeySequence("Ctrl+E"), self)
+        edit_pb_sc.activated.connect(lambda: self.open_edit_playbook_editor())
 
         esc_sc = QShortcut(QKeySequence("Escape"), self.search_input)
         esc_sc.activated.connect(self.handle_escape)
@@ -572,10 +651,228 @@ class PlaybooksWorkspaceWidget(QWidget):
         self.search_input.selectAll()
 
     def handle_escape(self) -> None:
-        """Clear the playbook search bar if populated."""
+        """Close the editor (with dirty guard) or clear the playbook search bar."""
+        if self.is_editing():
+            self.request_cancel_editor()
+            return
         if self.search_input.text():
             self.search_input.clear()
             self.run_search_now()
+
+    # ------------------------------------------------------------------
+    # Playbook Editor Stack & Dirty-State Guard
+    # ------------------------------------------------------------------
+
+    def is_editing(self) -> bool:
+        """Return True when the right-pane QStackedWidget is displaying PlaybookEditorForm."""
+        return self.right_stack.currentIndex() == 1
+
+    def _sync_edit_button_enabled(self, playbook_id: str) -> None:
+        self.edit_playbook_btn.setEnabled(bool(playbook_id))
+
+    def confirm_leave_editor(self) -> bool:
+        """Prompt Save / Discard / Keep Editing when exiting a dirty editor.
+
+        Returns True when safe to leave index 1; False to stay in the editor.
+        """
+        if not self.is_editing() or not self.editor.is_dirty:
+            return True
+
+        choice = QMessageBox.question(
+            self,
+            "Unsaved Playbook Changes",
+            "You have unsaved changes in the playbook editor.\n"
+            "Save changes, discard them, or keep editing?",
+            QMessageBox.StandardButton.Save
+            | QMessageBox.StandardButton.Discard
+            | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Cancel,
+        )
+        if choice == QMessageBox.StandardButton.Discard:
+            self.editor.mark_saved()
+            return True
+        if choice == QMessageBox.StandardButton.Save:
+            if not self.editor.trigger_save():
+                return False
+            return not self.is_editing()
+        return False
+
+    def open_new_playbook_editor(
+        self,
+        domain: str | None = None,
+        subcategory: str | None = None,
+    ) -> bool:
+        """Switch right stack to index 1 initialized for creating a new playbook."""
+        if not self.confirm_leave_editor():
+            return False
+        filters = self.filter_sidebar.current_filters()
+        target_domain = domain or (str(filters["domain"]) if filters.get("domain") else "01_Identity_AD_Entra")
+        target_subcat = (
+            subcategory
+            if subcategory is not None
+            else (str(filters["subcategory"]) if filters.get("subcategory") else "")
+        )
+        self._last_selected_id = self.results_list.selected_playbook_id()
+        self.editor.load_new_draft(target_domain, subcategory=target_subcat)
+        self.right_stack.setCurrentIndex(1)
+        self._emit_status("Creating new playbook (Ctrl+Shift+S to save, Esc to cancel)", 3000)
+        return True
+
+    def open_edit_playbook_editor(self, playbook_id: str | None = None) -> bool:
+        """Load an existing playbook into PlaybookEditorForm on right stack index 1."""
+        target_id = playbook_id or self.viewer.current_playbook_id or self.results_list.selected_playbook_id()
+        if not target_id:
+            return False
+        if not self.confirm_leave_editor():
+            return False
+        record = get_playbook_by_id(self.db_path, target_id)
+        if record is None:
+            self._emit_status(f"Playbook '{target_id}' was not found in index.", 3000)
+            return False
+
+        raw_path_str = str(record.get("file_path", "") or "").strip()
+        rel_full = str(record.get("path", "")).strip()
+        rel_short = rel_full[len("playbooks/") :] if rel_full.startswith("playbooks/") else rel_full
+        disk_path = Path(raw_path_str) if raw_path_str else (self.root_dir / rel_full)
+        if not disk_path.is_file():
+            disk_path = self.root_dir / "playbooks" / rel_short
+        if not disk_path.is_file():
+            self._emit_status(f"Playbook Markdown file missing: {disk_path}", 4000)
+            return False
+
+        try:
+            draft = parse_playbook_md(
+                disk_path.read_text(encoding="utf-8"),
+                source_rel_path=rel_short,
+                is_override=bool(record.get("is_override", False)),
+                source="user" if record.get("source") == "user" else "bundled",
+            )
+        except Exception as exc:
+            QMessageBox.warning(
+                self,
+                "Could Not Load Playbook",
+                f"Failed to parse '{rel_short}':\n{exc}",
+            )
+            return False
+
+        self._last_selected_id = target_id
+        self.editor.load_draft(draft)
+        self.right_stack.setCurrentIndex(1)
+        self._emit_status(f"Editing [{target_id}] (Ctrl+Shift+S to save, Esc to cancel)", 3000)
+        return True
+
+    def request_cancel_editor(self) -> bool:
+        """Close the editor (guarding unsaved edits) and return to PlaybookViewer."""
+        if not self.is_editing():
+            return True
+        if not self.confirm_leave_editor():
+            return False
+        self.editor.cancel_active_ai()
+        self.right_stack.setCurrentIndex(0)
+        self._emit_status("Closed playbook editor.", 2000)
+        return True
+
+    def _refresh_after_playbook_mutation(self, focus_id: str | None) -> None:
+        if self.cross_link_service is not None:
+            self.cross_link_service.invalidate_cache()
+        self._load_domain_labels()
+        self._refresh_facets()
+        self.editor.refresh_picker_sources()
+        self._update_index_status()
+
+        prev_guard = self._suppress_dirty_guard
+        self._suppress_dirty_guard = True
+        try:
+            self.run_search()
+            if focus_id:
+                self.results_list.select_playbook_id(focus_id)
+                self._load_playbook_into_viewer(focus_id, push_history=False)
+        finally:
+            self._suppress_dirty_guard = prev_guard
+
+        self.refresh_favorites_and_recents_strip()
+        if self.event_bus is not None:
+            self.event_bus.playbooks_reindexed.emit()
+
+    def _on_editor_save_requested(self, draft: PlaybookDraft, target: str) -> None:
+        self.editor.cancel_active_ai()
+        save_target = "repo" if target == "repo" and not is_frozen() else "user"
+        queued_reciprocals = self.editor.consume_queued_reciprocal_ids()
+        try:
+            dest_path, rel_path, is_override = save_playbook_draft(
+                draft,
+                target=save_target,
+                root_dir=self.root_dir,
+                user_playbooks_dir=self.user_playbooks_dir,
+            )
+            pb = upsert_playbook_in_index(
+                self.db_path,
+                dest_path,
+                rel_path=rel_path,
+                source="user" if save_target == "user" else "bundled",
+                is_override=is_override,
+                root_dir=self.root_dir,
+                user_playbooks_dir=self.user_playbooks_dir,
+            )
+            recip_updated: list[Path] = []
+            if queued_reciprocals:
+                recip_mode = "repo" if save_target == "repo" else "user_overlay"
+                recip_updated = apply_reciprocal_playbook_links(
+                    pb.id,
+                    queued_reciprocals,
+                    target_mode=recip_mode,
+                    root_dir=self.root_dir,
+                    user_playbooks_dir=self.user_playbooks_dir,
+                    db_path=self.db_path,
+                )
+        except Exception as exc:
+            QMessageBox.critical(
+                self,
+                "Save Failed",
+                f"Could not save playbook:\n{exc}",
+            )
+            return
+
+        self.editor.mark_saved()
+        self.right_stack.setCurrentIndex(0)
+        self._refresh_after_playbook_mutation(pb.id)
+        badge = "override" if is_override else save_target
+        recip_note = f" + {len(recip_updated)} reciprocal link(s)" if recip_updated else ""
+        self._emit_status(f"Saved [{pb.id}] ({badge}){recip_note} to {dest_path.name}", 4500)
+
+    def _on_editor_revert_requested(self, playbook_id: str, rel_path: str) -> None:
+        self.editor.cancel_active_ai()
+        confirm = QMessageBox.question(
+            self,
+            "Revert to Bundled Playbook",
+            f"Delete your user override for [{playbook_id}] and restore the original bundled playbook?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if confirm != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            revert_playbook_override(
+                rel_path,
+                root_dir=self.root_dir,
+                user_playbooks_dir=self.user_playbooks_dir,
+            )
+            restored = remove_or_restore_playbook_in_index(
+                self.db_path,
+                rel_path,
+                playbook_id=playbook_id,
+                root_dir=self.root_dir,
+                user_playbooks_dir=self.user_playbooks_dir,
+            )
+        except Exception as exc:
+            QMessageBox.critical(self, "Revert Failed", f"Could not revert override:\n{exc}")
+            return
+
+        self.editor.mark_saved()
+        self.right_stack.setCurrentIndex(0)
+        focus_id = restored.id if restored is not None else None
+        self._refresh_after_playbook_mutation(focus_id)
+        self._emit_status(f"Reverted [{playbook_id}] to bundled playbook.", 4000)
 
     def _refresh_facets(self) -> None:
         facets = list_facets(self.db_path)
@@ -664,6 +961,14 @@ class PlaybooksWorkspaceWidget(QWidget):
             )
 
     def _on_result_selected(self, playbook_id: str) -> None:
+        if not self._suppress_dirty_guard and self.is_editing():
+            if not self.confirm_leave_editor():
+                if self._last_selected_id:
+                    self.results_list.select_playbook_id(self._last_selected_id)
+                return
+            self.editor.cancel_active_ai()
+            self.right_stack.setCurrentIndex(0)
+        self._last_selected_id = playbook_id
         self._history.clear()
         self._load_playbook_into_viewer(playbook_id, push_history=False, record_recent=True)
 
@@ -688,6 +993,7 @@ class PlaybooksWorkspaceWidget(QWidget):
     def set_cross_link_service(self, service: CrossLinkService | None) -> None:
         """Attach CrossLinkService and refresh the active playbook's linked script cards."""
         self.cross_link_service = service
+        self.editor.set_cross_link_service(service)
         self.refresh_current_playbook()
 
     def refresh_current_playbook(self) -> None:
@@ -786,8 +1092,14 @@ class PlaybooksWorkspaceWidget(QWidget):
 
     def navigate_to_playbook(self, playbook_id: str) -> None:
         """Navigate directly to a related playbook and record history for Back."""
+        if self.is_editing():
+            if not self.confirm_leave_editor():
+                return
+            self.editor.cancel_active_ai()
+            self.right_stack.setCurrentIndex(0)
         if playbook_id == self.viewer.current_playbook_id:
             return
+        self._last_selected_id = playbook_id
         self._load_playbook_into_viewer(playbook_id, push_history=True, record_recent=True)
         self.results_list.select_playbook_id(playbook_id)
         self._emit_status(f"Navigated to [{playbook_id}]", 2500)
@@ -800,6 +1112,45 @@ class PlaybooksWorkspaceWidget(QWidget):
         self._load_playbook_into_viewer(prev_id, push_history=False)
         self.results_list.select_playbook_id(prev_id)
         self._emit_status(f"Returned to [{prev_id}]", 2500)
+
+    def apply_deeplink(
+        self,
+        *,
+        domain: str | None = None,
+        search_query: str | None = None,
+    ) -> bool:
+        """Apply deep-link domain/subject filter and search query without crashing on invalid input."""
+        try:
+            taxonomy = load_taxonomy(self.root_dir)
+            resolved_domain, resolved_subcat, fallback_search = resolve_domain_deeplink(
+                domain, taxonomy
+            )
+        except Exception:
+            resolved_domain, resolved_subcat, fallback_search = None, None, None
+
+        effective_query = sanitize_search_query(search_query) or (fallback_search or "")
+        self._search_timer.stop()
+        applied = False
+
+        if resolved_domain:
+            applied = (
+                self.filter_sidebar.select_domain_filter(
+                    resolved_domain,
+                    resolved_subcat,
+                    emit_signal=False,
+                )
+                or applied
+            )
+
+        if effective_query:
+            self.search_input.blockSignals(True)
+            self.search_input.setText(effective_query)
+            self.search_input.blockSignals(False)
+            applied = True
+
+        if applied:
+            self.run_search_now()
+        return applied
 
     def reset_all(self) -> None:
         """Clear search text, all facet filters, and navigation history."""
@@ -827,7 +1178,12 @@ class PlaybooksWorkspaceWidget(QWidget):
         if not self._auto_reindex_active:
             self._emit_status("Validating playbooks and rebuilding SQLite FTS5 index...", 0)
 
-        worker = ReindexWorker(self.root_dir, self.db_path, parent=self)
+        worker = ReindexWorker(
+            self.root_dir,
+            self.db_path,
+            user_playbooks_dir=self.user_playbooks_dir,
+            parent=self,
+        )
         worker.completed.connect(self._on_reindex_completed)
         worker.failed.connect(self._on_reindex_failed)
         worker.finished.connect(worker.deleteLater)
@@ -895,13 +1251,15 @@ class PlaybooksWorkspaceWidget(QWidget):
     _show_validation_dialog = show_validation_dialog
 
     def shutdown_workers(self) -> None:
-        """Stop watchers/timers and ensure any background indexing thread terminates before teardown."""
+        """Stop watchers/timers and ensure any background indexing/AI threads terminate cleanly."""
         self._pending_reindex = False
         self._pending_auto_reindex = False
         if hasattr(self, "_reindex_debounce_timer"):
             self._reindex_debounce_timer.stop()
         if hasattr(self, "watcher"):
             self.watcher.blockSignals(True)
+        if hasattr(self, "editor"):
+            self.editor.shutdown_ai_worker()
         if self._worker is not None and self._worker.isRunning():
             self._worker.wait(5000)
 

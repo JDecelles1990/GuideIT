@@ -12,7 +12,7 @@ from guideit_master.ui.shell_window import MODE_PLAYBOOKS, MODE_SCRIPTS, MODE_SP
 
 def test_all_shortcuts_registered_and_unique(shell_window_factory) -> None:
     win = shell_window_factory()
-    assert len(win.shortcuts) == 34
+    assert len(win.shortcuts) == 36
     assert win.shortcut_sidebar is win.shortcuts["toggle_sidebar"]
     assert "focus_playbook_search" in win.shortcuts
     assert "focus_unified_search" in win.shortcuts
@@ -21,6 +21,8 @@ def test_all_shortcuts_registered_and_unique(shell_window_factory) -> None:
     assert "playbook_back" in win.shortcuts
     assert "copy_linked_readonly_bundle" in win.shortcuts
     assert "toggle_pin_favorite" in win.shortcuts
+    assert "new_playbook" in win.shortcuts
+    assert "edit_playbook" in win.shortcuts
 
     seen_sequences: dict[str, str] = {}
     for name, sc in win.shortcuts.items():
@@ -152,6 +154,9 @@ def test_tooltips_and_docs_advertise_shortcuts_and_38_scripts(shell_window_facto
     assert "Ctrl+Shift+K" in win.omnibox_input.toolTip()
     assert "Ctrl+K" in win.playbooks_workspace.search_input.toolTip()
     assert "Ctrl+R" in win.playbooks_workspace.filter_sidebar.reset_button.toolTip()
+    assert "Ctrl+N" in win.playbooks_workspace.new_playbook_btn.toolTip()
+    assert "Ctrl+E" in win.playbooks_workspace.edit_playbook_btn.toolTip()
+    assert "Ctrl+Shift+S" in win.playbooks_workspace.editor.save_btn.toolTip()
     assert "Ctrl+=" in win.opacity_slider.toolTip()
     assert "Ctrl+B" in ws.catalog_view.toggle_sidebar_btn.toolTip()
     assert "Ctrl+O" in ws.catalog_view.open_folder_btn.toolTip()
@@ -189,6 +194,9 @@ def test_tooltips_and_docs_advertise_shortcuts_and_38_scripts(shell_window_facto
         "Alt+Left",
         "Ctrl+Shift+B",
         "Ctrl+D",
+        "Ctrl+N",
+        "Ctrl+E",
+        "Ctrl+Shift+S",
         "F5",
         "Esc",
         "Ctrl+Shift+A",
@@ -213,6 +221,10 @@ def test_tooltips_and_docs_advertise_shortcuts_and_38_scripts(shell_window_facto
     ]
     for label in expected_shortcuts:
         assert label in readme_text, f"Shortcut {label} missing from README.md"
+
+    shortcuts_ref = (repo_root / "references" / "shortcuts.md").read_text(encoding="utf-8")
+    for label in ("Ctrl+N", "Ctrl+E", "Ctrl+Shift+S", "Ctrl+S"):
+        assert label in shortcuts_ref, f"Shortcut {label} missing from references/shortcuts.md"
 
     ps1_names = [p.name for p in (repo_root / "powershell_scripts").rglob("*.ps1")]
     assert len(ps1_names) >= 38

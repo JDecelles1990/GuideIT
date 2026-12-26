@@ -43,6 +43,12 @@ hiddenimports = [
     "winreg",
     "ctypes",
     "ctypes.wintypes",
+    "pydantic",
+    "pydantic_core",
+    "annotated_types",
+    "typing_extensions",
+    *collect_submodules("pydantic"),
+    *collect_submodules("pydantic_core"),
     "guideit_master.main",
     *collect_submodules("guideit_master"),
 ]

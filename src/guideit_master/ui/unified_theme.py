@@ -858,4 +858,133 @@ QPushButton#TitleBarCloseBtn:hover {
     border-color: #F87171;
     color: #FFFFFF;
 }
+
+/* Playbook Editor & Live Compliance Bar */
+QFrame#editorPane {
+    background-color: rgba(15, 23, 42, 0.58);
+    border: 1px solid rgba(148, 163, 184, 0.22);
+    border-radius: 10px;
+}
+QFrame#editorTopBar {
+    background-color: rgba(15, 23, 42, 0.82);
+    border-bottom: 1px solid rgba(148, 163, 184, 0.22);
+    border-top-left-radius: 10px;
+    border-top-right-radius: 10px;
+}
+QFrame#editorCard {
+    background-color: rgba(15, 23, 42, 0.66);
+    border: 1px solid rgba(148, 163, 184, 0.20);
+    border-radius: 8px;
+}
+QFrame#complianceBar {
+    background-color: rgba(9, 14, 28, 0.86);
+    border-top: 1px solid rgba(148, 163, 184, 0.22);
+    border-bottom-left-radius: 10px;
+    border-bottom-right-radius: 10px;
+}
+QLabel#editorModeBadge {
+    background-color: rgba(30, 58, 138, 0.55);
+    color: #93C5FD;
+    border: 1px solid #3B82F6;
+    border-radius: 5px;
+    padding: 3px 9px;
+    font-size: 11px;
+    font-weight: 700;
+}
+QLabel#editorModeBadge[mode="override"] {
+    background-color: rgba(120, 53, 15, 0.55);
+    color: #FCD34D;
+    border: 1px solid #F59E0B;
+}
+QLabel#editorModeBadge[mode="new"], QLabel#editorModeBadge[mode="user"] {
+    background-color: rgba(6, 78, 59, 0.55);
+    color: #6EE7B7;
+    border: 1px solid #10B981;
+}
+QLabel#overrideBadge {
+    background-color: rgba(120, 53, 15, 0.62);
+    color: #FCD34D;
+    border: 1px solid #F59E0B;
+    border-radius: 4px;
+    padding: 2px 8px;
+    font-size: 11px;
+    font-weight: 700;
+}
+QPlainTextEdit#editorSectionEdit, QPlainTextEdit#complianceIssuesList {
+    background-color: rgba(10, 16, 32, 0.78);
+    border: 1px solid rgba(148, 163, 184, 0.24);
+    border-radius: 6px;
+    padding: 6px 8px;
+    color: #F3F4F6;
+    font-family: "Cascadia Mono", "Consolas", "Segoe UI", monospace;
+    font-size: 12px;
+}
+QPlainTextEdit#editorSectionEdit:focus {
+    border: 1px solid #38BDF8;
+}
+QFrame#editorPill {
+    background-color: rgba(30, 41, 59, 0.85);
+    border: 1px solid rgba(148, 163, 184, 0.32);
+    border-radius: 10px;
+}
+QPushButton#editorPillRemove {
+    background-color: transparent;
+    border: none;
+    color: #94A3B8;
+    padding: 0px;
+    font-size: 12px;
+    font-weight: 700;
+}
+QPushButton#editorPillRemove:hover {
+    color: #F87171;
+    background-color: transparent;
+    border: none;
+}
+QCheckBox#editorChipCheck {
+    background-color: rgba(15, 23, 42, 0.68);
+    border: 1px solid rgba(148, 163, 184, 0.24);
+    border-radius: 5px;
+    padding: 2px 7px;
+    font-size: 11px;
+    color: #CBD5E1;
+}
+QCheckBox#editorChipCheck:checked {
+    background-color: rgba(30, 58, 138, 0.60);
+    border: 1px solid #38BDF8;
+    color: #F0F9FF;
+}
+QPushButton#ollamaHealthPill {
+    border-radius: 10px;
+    padding: 3px 10px;
+    font-size: 11px;
+    font-weight: 700;
+}
+QPushButton#ollamaHealthPill[status="ok"] {
+    background-color: rgba(6, 78, 59, 0.65);
+    color: #6EE7B7;
+    border: 1px solid #10B981;
+}
+QPushButton#ollamaHealthPill[status="warn"] {
+    background-color: rgba(120, 53, 15, 0.65);
+    color: #FCD34D;
+    border: 1px solid #F59E0B;
+}
+QPushButton#ollamaHealthPill[status="offline"] {
+    background-color: rgba(30, 41, 59, 0.72);
+    color: #94A3B8;
+    border: 1px solid rgba(148, 163, 184, 0.35);
+}
+QFrame#aiDrawer, QFrame#aiChipsPanel {
+    background-color: rgba(13, 22, 40, 0.90);
+    border-top: 1px solid rgba(56, 189, 248, 0.38);
+}
+QLabel#aiPiiBanner {
+    background-color: rgba(127, 29, 29, 0.75);
+    color: #FECACA;
+    border: 1px solid #EF4444;
+    border-radius: 5px;
+    padding: 5px 8px;
+    font-size: 11.5px;
+    font-weight: 700;
+}
 """

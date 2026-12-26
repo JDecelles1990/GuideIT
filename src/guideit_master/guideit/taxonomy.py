@@ -418,3 +418,22 @@ def expand_query(
                     error_codes.append(code)
 
     return tags, domains, error_codes
+
+
+_BRIDGE_EXPORTS = (
+    "TAXONOMY_BRIDGE_SCHEMA",
+    "build_taxonomy_bridge_payload",
+    "ensure_taxonomy_bridge_current",
+    "export_taxonomy_bridge_json",
+    "resolve_domain_deeplink",
+    "sanitize_search_query",
+    "slugify_subject_label",
+)
+
+
+def __getattr__(name: str):
+    if name in _BRIDGE_EXPORTS:
+        from guideit_master.guideit import taxonomy_bridge
+
+        return getattr(taxonomy_bridge, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

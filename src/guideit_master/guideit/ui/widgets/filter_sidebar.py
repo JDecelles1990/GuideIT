@@ -11,13 +11,14 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QPushButton,
+    QSizePolicy,
     QTreeWidget,
     QTreeWidgetItem,
     QVBoxLayout,
 )
 
 from guideit_master.guideit.taxonomy import DomainSpec
-from guideit_master.guideit.ui.theme import TEXT_DIM, TEXT_MUTED
+from guideit_master.guideit.ui.theme import TEXT_MUTED
 from guideit_master.ui.neon_fx import (
     PLAYBOOKS_PALETTE,
     SPLIT_SCROLL_PALETTE,
@@ -48,10 +49,22 @@ class FilterSidebar(NeonPanelFrame):
         self._all_expanded = True
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(14, 14, 14, 14)
-        layout.setSpacing(10)
+        layout.setContentsMargins(12, 12, 12, 12)
+        layout.setSpacing(6)
+
+        shortcuts_tooltip = (
+            "Playbooks Shortcuts:\n"
+            "• Ctrl+K — Focus Playbooks search\n"
+            "• Ctrl+Shift+K — Unified search (Playbooks & Scripts)\n"
+            "• Ctrl+T — Useful websites & external tools\n"
+            "• F5 — Re-index playbooks\n"
+            "• Ctrl+R — Reset all filters\n"
+            "• Ctrl+N / Ctrl+E — New / Edit playbook\n"
+            "• Alt+Left — Back to previous playbook"
+        )
 
         header_row = QHBoxLayout()
+        header_row.setSpacing(6)
         title = AnimatedGradientLabel("FILTERS", PLAYBOOKS_PALETTE, self._neon_clock, self)
         title_font = QFont(title.font())
         title_font.setPixelSize(11)
@@ -61,7 +74,17 @@ class FilterSidebar(NeonPanelFrame):
             f"color: {TEXT_MUTED}; font-size: 11px; font-weight: 700; "
             "letter-spacing: 1px; background: transparent;"
         )
+        title.setToolTip(shortcuts_tooltip)
         header_row.addWidget(title)
+
+        self.shortcuts_hint_btn = QLabel("⌨", self)
+        self.shortcuts_hint_btn.setObjectName("shortcutsHintBadge")
+        self.shortcuts_hint_btn.setCursor(Qt.CursorShape.WhatsThisCursor)
+        self.shortcuts_hint_btn.setToolTip(shortcuts_tooltip)
+        self.shortcuts_hint_btn.setStyleSheet(
+            f"color: {TEXT_MUTED}; font-size: 12px; padding: 0px 4px; background: transparent;"
+        )
+        header_row.addWidget(self.shortcuts_hint_btn)
         header_row.addStretch(1)
 
         self.reset_button = QPushButton("Reset", self)
@@ -121,7 +144,10 @@ class FilterSidebar(NeonPanelFrame):
         self.domain_tree.setHeaderHidden(True)
         self.domain_tree.setIndentation(14)
         self.domain_tree.setAnimated(False)
-        self.domain_tree.setMinimumHeight(230)
+        self.domain_tree.setMinimumHeight(90)
+        self.domain_tree.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding
+        )
         self._v_scroll = NeonAnimatedScrollBar(
             Qt.Orientation.Vertical, SPLIT_SCROLL_PALETTE, self._neon_clock, self.domain_tree
         )
@@ -134,25 +160,26 @@ class FilterSidebar(NeonPanelFrame):
         layout.addWidget(self.domain_tree, stretch=1)
 
         # Dropdown facets
-        layout.addWidget(self._section_label("Operating System"))
+        self.os_label = self._section_label("Operating System")
+        layout.addWidget(self.os_label)
         self.os_combo = QComboBox(self)
+        self.os_combo.setToolTip("Filter playbooks by target operating system")
         self.os_combo.currentIndexChanged.connect(lambda _idx: self.filters_changed.emit())
         layout.addWidget(self.os_combo)
 
-        layout.addWidget(self._section_label("Environment"))
+        self.env_label = self._section_label("Environment")
+        layout.addWidget(self.env_label)
         self.env_combo = QComboBox(self)
+        self.env_combo.setToolTip("Filter playbooks by environment (AD, Entra, M365, cloud, etc.)")
         self.env_combo.currentIndexChanged.connect(lambda _idx: self.filters_changed.emit())
         layout.addWidget(self.env_combo)
 
-        layout.addWidget(self._section_label("Risk Level"))
+        self.risk_label = self._section_label("Risk Level")
+        layout.addWidget(self.risk_label)
         self.risk_combo = QComboBox(self)
+        self.risk_combo.setToolTip("Filter playbooks by remediation risk level")
         self.risk_combo.currentIndexChanged.connect(lambda _idx: self.filters_changed.emit())
         layout.addWidget(self.risk_combo)
-
-        hint = QLabel("Shortcuts: Ctrl+K search • Ctrl+T tools • F5 re-index • Ctrl+R reset", self)
-        hint.setWordWrap(True)
-        hint.setStyleSheet(f"color: {TEXT_DIM}; font-size: 11px; margin-top: 4px;")
-        layout.addWidget(hint)
 
     def _section_label(self, text: str) -> QLabel:
         lbl = AnimatedGradientLabel(text, PLAYBOOKS_PALETTE, self._neon_clock, self)
@@ -160,9 +187,11 @@ class FilterSidebar(NeonPanelFrame):
         font.setPixelSize(12)
         font.setWeight(QFont.Weight.DemiBold)
         lbl.setFont(font)
+        lbl.setMinimumHeight(18)
+        lbl.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
         lbl.setStyleSheet(
             f"color: {TEXT_MUTED}; font-size: 12px; font-weight: 600; "
-            "margin-top: 4px; background: transparent;"
+            "background: transparent;"
         )
         return lbl
 
@@ -296,6 +325,53 @@ class FilterSidebar(NeonPanelFrame):
             "env_filter": self.env_combo.currentData(),
             "risk_level": self.risk_combo.currentData(),
         }
+
+    def select_domain_filter(
+        self,
+        domain: str | None,
+        subcategory: str | None = None,
+        *,
+        emit_signal: bool = True,
+    ) -> bool:
+        """Select a domain (and optional subcategory) in the sidebar tree.
+
+        Returns True when a matching tree item was found and selected; returns
+        False gracefully when the domain does not exist in the tree.
+        """
+        if not domain:
+            return False
+        dom_lower = domain.lower()
+        sub_lower = subcategory.lower() if subcategory else None
+
+        target_item: QTreeWidgetItem | None = None
+        for idx in range(self.domain_tree.topLevelItemCount()):
+            top_item = self.domain_tree.topLevelItem(idx)
+            if top_item is None:
+                continue
+            item_domain = top_item.data(0, DOMAIN_ROLE)
+            if not item_domain or str(item_domain).lower() != dom_lower:
+                continue
+            target_item = top_item
+            if sub_lower:
+                for c_idx in range(top_item.childCount()):
+                    child = top_item.child(c_idx)
+                    if child is None:
+                        continue
+                    item_sub = child.data(0, SUBCAT_ROLE)
+                    if item_sub and str(item_sub).lower() == sub_lower:
+                        target_item = child
+                        top_item.setExpanded(True)
+                        break
+            break
+
+        if target_item is None:
+            return False
+
+        with QSignalBlocker(self.domain_tree):
+            self.domain_tree.setCurrentItem(target_item)
+        if emit_signal:
+            self.filters_changed.emit()
+        return True
 
     def reset_filters(self, *, emit_signal: bool = True) -> None:
         """Clear all active sidebar selections back to defaults."""
