@@ -3,8 +3,9 @@
 
 from __future__ import annotations
 
+import importlib.util
 from pathlib import Path
-from PyInstaller.utils.hooks import collect_submodules
+from PyInstaller.utils.hooks import collect_data_files, collect_submodules
 
 BUNDLED_DATA_DIRS = [
     ("playbooks", "playbooks"),
@@ -21,6 +22,11 @@ EXCLUDED_ROOT_DIRS = (
     "tests",
 )
 
+BUNDLED_DICTIONARY_FILES = [
+    ("assets/dictionaries/synonyms_en_fr.json.gz", "assets/dictionaries"),
+    ("assets/dictionaries/synonyms_msp_overlay.json", "assets/dictionaries"),
+]
+
 SPEC_ROOT = Path(SPECPATH).resolve()
 
 for _src_rel, _dst_rel in BUNDLED_DATA_DIRS:
@@ -31,7 +37,17 @@ for _src_rel, _dst_rel in BUNDLED_DATA_DIRS:
             f"Required bundled asset directory missing: {SPEC_ROOT / _src_rel}"
         )
 
-datas = [(str(SPEC_ROOT / src_rel), dst_rel) for src_rel, dst_rel in BUNDLED_DATA_DIRS]
+for _src_file, _dst_dir in BUNDLED_DICTIONARY_FILES:
+    if not (SPEC_ROOT / _src_file).is_file():
+        raise FileNotFoundError(
+            f"Required bundled dictionary asset missing: {SPEC_ROOT / _src_file}"
+        )
+
+datas = [
+    *[(str(SPEC_ROOT / src_rel), dst_rel) for src_rel, dst_rel in BUNDLED_DATA_DIRS],
+    *[(str(SPEC_ROOT / src_file), dst_dir) for src_file, dst_dir in BUNDLED_DICTIONARY_FILES],
+    *collect_data_files("spellchecker"),
+]
 
 hiddenimports = [
     "PySide6.QtCore",
@@ -50,6 +66,8 @@ hiddenimports = [
     *collect_submodules("pydantic"),
     *collect_submodules("pydantic_core"),
     "guideit_master.main",
+    "spellchecker",
+    *(["PySide6.QtTextToSpeech"] if importlib.util.find_spec("PySide6.QtTextToSpeech") is not None else []),
     *collect_submodules("guideit_master"),
 ]
 
@@ -66,6 +84,7 @@ excludes = [
     "unittest",
     "doctest",
     "pdb",
+    "tools.build_synonyms_dict",
     # Unused heavy Qt6 / PySide6 submodules
     "PySide6.QtWebEngineCore",
     "PySide6.QtWebEngineWidgets",
@@ -86,7 +105,6 @@ excludes = [
     "PySide6.QtMultimedia",
     "PySide6.QtMultimediaWidgets",
     "PySide6.QtSpatialAudio",
-    "PySide6.QtTextToSpeech",
     "PySide6.QtPdf",
     "PySide6.QtPdfWidgets",
     "PySide6.QtCharts",

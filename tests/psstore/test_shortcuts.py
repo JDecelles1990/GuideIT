@@ -12,8 +12,11 @@ from guideit_master.ui.shell_window import MODE_PLAYBOOKS, MODE_SCRIPTS, MODE_SP
 
 def test_all_shortcuts_registered_and_unique(shell_window_factory) -> None:
     win = shell_window_factory()
-    assert len(win.shortcuts) == 36
+    assert len(win.shortcuts) == 42
     assert win.shortcut_sidebar is win.shortcuts["toggle_sidebar"]
+    assert "pane_find" in win.shortcuts
+    assert "toggle_always_on_top" in win.shortcuts
+    assert "split_diff" in win.shortcuts
     assert "focus_playbook_search" in win.shortcuts
     assert "focus_unified_search" in win.shortcuts
     assert "useful_tools" in win.shortcuts
@@ -23,6 +26,9 @@ def test_all_shortcuts_registered_and_unique(shell_window_factory) -> None:
     assert "toggle_pin_favorite" in win.shortcuts
     assert "new_playbook" in win.shortcuts
     assert "edit_playbook" in win.shortcuts
+    assert "import_drafts" in win.shortcuts
+    assert "copy_scrubbed_pii" in win.shortcuts
+    assert "open_entity_extractor" in win.shortcuts
 
     seen_sequences: dict[str, str] = {}
     for name, sc in win.shortcuts.items():
@@ -156,8 +162,10 @@ def test_tooltips_and_docs_advertise_shortcuts_and_38_scripts(shell_window_facto
     assert "Ctrl+R" in win.playbooks_workspace.filter_sidebar.reset_button.toolTip()
     assert "Ctrl+N" in win.playbooks_workspace.new_playbook_btn.toolTip()
     assert "Ctrl+E" in win.playbooks_workspace.edit_playbook_btn.toolTip()
+    assert "Ctrl+Shift+I" in win.playbooks_workspace.import_drafts_btn.toolTip()
     assert "Ctrl+Shift+S" in win.playbooks_workspace.editor.save_btn.toolTip()
     assert "Ctrl+=" in win.opacity_slider.toolTip()
+    assert "Alt+T" in win.pin_on_top_btn.toolTip()
     assert "Ctrl+B" in ws.catalog_view.toggle_sidebar_btn.toolTip()
     assert "Ctrl+O" in ws.catalog_view.open_folder_btn.toolTip()
     assert "Ctrl+F" in ws.sidebar.search_input.toolTip()
@@ -173,6 +181,8 @@ def test_tooltips_and_docs_advertise_shortcuts_and_38_scripts(shell_window_facto
     assert "Ctrl+Alt+R" in ws.param_form.reset_btn.toolTip()
     assert "Ctrl+Shift+T" in ws.console_view.copy_report_btn.toolTip()
     assert "Ctrl+S" in ws.console_view.save_report_btn.toolTip()
+    assert "Ctrl+Alt+P" in ws.console_view.copy_scrubbed_btn.toolTip()
+    assert "Ctrl+Alt+Q" in ws.console_view.extract_entities_btn.toolTip()
     assert "Ctrl+L" in ws.console_view.clear_console_btn.toolTip()
 
     repo_root = Path(__file__).resolve().parents[2]
@@ -187,6 +197,7 @@ def test_tooltips_and_docs_advertise_shortcuts_and_38_scripts(shell_window_facto
         "Ctrl+B",
         "Ctrl+O",
         "Ctrl+F",
+        "Ctrl+Shift+F",
         "Ctrl+K",
         "Ctrl+Shift+K",
         "Ctrl+T",
@@ -196,12 +207,15 @@ def test_tooltips_and_docs_advertise_shortcuts_and_38_scripts(shell_window_facto
         "Ctrl+D",
         "Ctrl+N",
         "Ctrl+E",
+        "Ctrl+Shift+I",
         "Ctrl+Shift+S",
         "F5",
         "Esc",
         "Ctrl+Shift+A",
         "Ctrl+Shift+O",
         "Ctrl+Shift+D",
+        "Ctrl+Alt+Shift+D",
+        "Shift+F7",
         "Ctrl+Shift+C",
         "Ctrl+Shift+R",
         "Ctrl+Enter",
@@ -213,17 +227,20 @@ def test_tooltips_and_docs_advertise_shortcuts_and_38_scripts(shell_window_facto
         "Ctrl+4",
         "Ctrl+Shift+T",
         "Ctrl+S",
+        "Ctrl+Alt+P",
+        "Ctrl+Alt+Q",
         "Ctrl+L",
         "Ctrl+=",
         "Ctrl+-",
         "Ctrl+0",
+        "Alt+T",
         "Ctrl+Q",
     ]
     for label in expected_shortcuts:
         assert label in readme_text, f"Shortcut {label} missing from README.md"
 
     shortcuts_ref = (repo_root / "references" / "shortcuts.md").read_text(encoding="utf-8")
-    for label in ("Ctrl+N", "Ctrl+E", "Ctrl+Shift+S", "Ctrl+S"):
+    for label in ("Ctrl+N", "Ctrl+E", "Ctrl+Shift+I", "Ctrl+Shift+S", "Ctrl+S", "Ctrl+Alt+P", "Ctrl+Alt+Q", "Ctrl+Shift+F", "Alt+T", "Ctrl+Alt+Shift+D", "Shift+F7"):
         assert label in shortcuts_ref, f"Shortcut {label} missing from references/shortcuts.md"
 
     ps1_names = [p.name for p in (repo_root / "powershell_scripts").rglob("*.ps1")]

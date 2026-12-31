@@ -19,12 +19,14 @@ Standard text-editing shortcuts (`Ctrl+C`, `Ctrl+V`, `Ctrl+X`, `Ctrl+A`, `Ctrl+Z
 | :--- | :--- | :--- |
 | `Ctrl+B` | In-App | Toggle active sidebar |
 | `Ctrl+O` | In-App | Open scripts folder (`powershell_scripts/` in dev, `user_scripts/` when frozen) |
-| `Ctrl+F` | In-App | Focus script search box |
+| `Ctrl+F` | In-App | Search inside active Playbook (`Alt+1` / Split Playbooks pane) or focus Script Search Box (`Alt+2` / Split Scripts pane) |
+| `Ctrl+Shift+F` | In-App | Open In-Pane Regex Find & Extract bar (`PlaybookViewer`, Raw Console, Script Source, Script Editor, Drafts Inbox) |
 | `F5` | In-App | Sync scripts & validate/re-index playbooks |
-| `Esc` | In-App | Stop running script / close Omnibox / cancel Playbook Editor (dirty guard) / clear active search |
+| `Esc` | In-App | Dismiss Explain bubble / close open in-pane Find bar first / stop running script / close Omnibox / cancel Playbook Editor (dirty guard) / clear active search |
 | `Ctrl+Shift+A` | In-App | Check all visible scripts |
 | `Ctrl+Shift+O` | In-App | Check all visible `read_only` scripts |
 | `Ctrl+Shift+D` | In-App | Clear checked scripts |
+| `Ctrl+Alt+Shift+D` | In-App | Open Split-View Diff vs Bundled override (`SplitDiffDialog`) |
 
 ## GuideIT Playbooks & Playbook Editor
 | Shortcut | Scope | Action |
@@ -38,7 +40,9 @@ Standard text-editing shortcuts (`Ctrl+C`, `Ctrl+V`, `Ctrl+X`, `Ctrl+A`, `Ctrl+Z
 | `Ctrl+D` | In-App | Pin / Unpin favorite playbook or script |
 | `Ctrl+N` | In-App | New Playbook (`PlaybookEditorForm`, stack index `1`) |
 | `Ctrl+E` | In-App | Edit Selected Playbook (`PlaybookEditorForm`, stack index `1`) |
+| `Ctrl+Shift+I` | In-App | Open Import Playbook Drafts inbox (`bridge/drafts/`) |
 | `Ctrl+Shift+S` | Editor (`PlaybookEditorForm`) | Save Playbook (validates schema/PII, saves atomically, applies queued reciprocal links, upserts FTS5) — never overrides global `Ctrl+S` |
+| `Shift+F7` | Editor (`PlaybookEditorForm` / Drafts) | Open bilingual EN/FR Synonyms popup at cursor (single-step `Ctrl+Z` undo) |
 | `Ctrl+Z` | Editor (`PlaybookEditorForm`) | Single-step undo inside any text box (reverses manual edits and applied AI suggestions in one step) |
 
 ### Optional Local Ollama Environment Overrides
@@ -61,8 +65,10 @@ Standard text-editing shortcuts (`Ctrl+C`, `Ctrl+V`, `Ctrl+X`, `Ctrl+A`, `Ctrl+Z
 | `Ctrl+2` | In-App | Raw Console tab |
 | `Ctrl+3` | In-App | Script Source tab |
 | `Ctrl+4` | In-App | Run History tab |
-| `Ctrl+Shift+T` | In-App | Copy ticket report |
-| `Ctrl+S` | In-App | Save HTML execution report (unchanged) |
+| `Ctrl+Shift+T` | In-App | Copy ticket report (honors `🛡️ Scrub PII` toggle) |
+| `Ctrl+S` | In-App | Save HTML execution report (honors `🛡️ Scrub PII` toggle) |
+| `Ctrl+Alt+P` | In-App | Copy PII-scrubbed selection or active Raw Console / Playbook output |
+| `Ctrl+Alt+Q` | In-App | Open Smart Entity Extractor modal (`EntityExtractorDialog`) |
 | `Ctrl+L` | In-App | Clear Raw Console |
 
 ## Window & Application
@@ -71,4 +77,5 @@ Standard text-editing shortcuts (`Ctrl+C`, `Ctrl+V`, `Ctrl+X`, `Ctrl+A`, `Ctrl+Z
 | `Ctrl+=` / `Ctrl++` | In-App | Increase window opacity (+5%) |
 | `Ctrl+-` | In-App | Decrease window opacity (-5%) |
 | `Ctrl+0` | In-App | Reset window opacity (100%) |
+| `Alt+T` | In-App | Toggle Always-on-Top Pin (`📌` header button; persisted in `user_state.json`) |
 | `Ctrl+Q` | In-App | Quit GuideIT Master |

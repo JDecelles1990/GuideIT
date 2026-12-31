@@ -44,6 +44,12 @@ from guideit_master.services.skill_document_service import (
 )
 from guideit_master.ui.neon_fx import SCRIPTS_PALETTE, NeonFxClock, NeonPanelFrame
 from guideit_master.ui.skill_editor_dialog import SkillActionBar
+from guideit_master.ui.widgets.pane_power_tools import (
+    LineNumberGutter,
+    PaneFindBar,
+    PaneHighlightController,
+    attach_line_number_gutter,
+)
 
 
 class PastePowerShellScriptDialog(QDialog):
@@ -248,6 +254,15 @@ class ScriptEditorWidget(NeonPanelFrame):
             "border: 1px solid #334155; border-radius: 6px; padding: 8px; }"
         )
         self.code_edit.textChanged.connect(self._on_field_edited)
+        self.code_edit_gutter: LineNumberGutter = attach_line_number_gutter(self.code_edit)
+        self.code_edit_highlighter = PaneHighlightController(self.code_edit, parent=self)
+        self.find_bar = PaneFindBar(
+            editor=self.code_edit,
+            highlight_controller=self.code_edit_highlighter,
+            parent=self,
+        )
+        self.find_bar.status_message_requested.connect(self.status_message_requested.emit)
+        body_layout.addWidget(self.find_bar)
         body_layout.addWidget(self.code_edit, 1)
 
         root.addWidget(body, 1)

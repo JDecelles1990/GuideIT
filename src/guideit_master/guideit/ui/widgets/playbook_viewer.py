@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import html
+import math
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer, QUrl, Signal
@@ -12,9 +13,12 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
+    QPlainTextEdit,
     QPushButton,
     QScrollArea,
     QSizePolicy,
+    QTextBrowser,
+    QTextEdit,
     QVBoxLayout,
     QWidget,
 )
@@ -53,8 +57,81 @@ from guideit_master.ui.neon_fx import (
     NeonFxClock,
     NeonPanelFrame,
 )
+from guideit_master.ui.widgets.pane_power_tools import (
+    PaneFindBar,
+    PaneHighlightController,
+)
 
 _FlowLayout = FlowLayout
+
+
+class _PlaybookProseBrowser(QTextBrowser):
+    """Frameless auto-sizing QTextBrowser supporting ExtraSelection overlays and link clicks."""
+
+    ctrl_word_clicked = Signal(object, int)
+
+    def __init__(self, html_content: str, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setReadOnly(True)
+        self.setOpenLinks(False)
+        self.setOpenExternalLinks(False)
+        self.setFrameShape(QFrame.Shape.NoFrame)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setTextInteractionFlags(Qt.TextInteractionFlag.TextBrowserInteraction)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.setStyleSheet(
+            "QTextBrowser { background: transparent; color: #DCE4EE; "
+            "font-size: 13px; border: none; padding: 0px; }"
+        )
+        self.viewport().setStyleSheet("background: transparent;")
+        self.document().setDocumentMargin(2)
+        self.document().setDefaultStyleSheet(
+            "body, p, li, div { color: #DCE4EE; font-size: 13px; } "
+            "a { color: #38BDF8; }"
+        )
+        self.setHtml(html_content)
+        self.document().documentLayout().documentSizeChanged.connect(
+            lambda _sz: self._adjust_height()
+        )
+        self._adjust_height()
+
+    def _adjust_height(self) -> None:
+        doc = self.document()
+        avail_w = self.viewport().width()
+        if avail_w < 60:
+            avail_w = max(240, self.width() - 4)
+        if abs(doc.textWidth() - avail_w) > 1.0:
+            doc.setTextWidth(avail_w)
+        target_h = max(22, math.ceil(doc.size().height()) + 6)
+        if target_h != self.height():
+            self.setFixedHeight(target_h)
+
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        self._adjust_height()
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        self._adjust_height()
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802
+        if (
+            event.button() == Qt.MouseButton.LeftButton
+            and bool(event.modifiers() & Qt.KeyboardModifier.ControlModifier)
+        ):
+            pos = event.position().toPoint() if hasattr(event, "position") else event.pos()
+            anchor = self.anchorAt(pos)
+            if anchor:
+                # Always yield Ctrl+Click on psstore:// / https:// / guideit:// links!
+                self.anchorClicked.emit(QUrl(anchor))
+                event.accept()
+                return
+            offset = self.cursorForPosition(pos).position()
+            self.ctrl_word_clicked.emit(self, offset)
+            event.accept()
+            return
+        super().mousePressEvent(event)
 
 
 def _attach_copy_feedback(button: QPushButton, default_text: str) -> QTimer:
@@ -87,6 +164,9 @@ class PlaybookViewer(NeonPanelFrame):
     run_script_requested = Signal(str, dict)
     pin_toggled = Signal(str)
     playbook_changed = Signal(str)
+    diff_vs_bundled_requested = Signal()
+    tts_read_requested = Signal()
+    ctrl_word_clicked = Signal(object, int)
 
     def __init__(self, parent=None, *, neon_clock: NeonFxClock | None = None) -> None:
         super().__init__(PLAYBOOKS_PALETTE, neon_clock, parent=parent)
@@ -98,6 +178,8 @@ class PlaybookViewer(NeonPanelFrame):
         self.current_playbook_id: str | None = None
         self.current_record: dict[str, object] | None = None
         self.code_widgets: list[CodeBlockWidget] = []
+        self.prose_widgets: list[QTextBrowser] = []
+        self._searchable_targets: list[tuple[QPlainTextEdit | QTextEdit, PaneHighlightController]] = []
         self.related_buttons: dict[str, QPushButton] = {}
         self.error_code_buttons: dict[str, QPushButton] = {}
         self.linked_script_cards: dict[str, QFrame] = {}
@@ -112,6 +194,9 @@ class PlaybookViewer(NeonPanelFrame):
         self.copy_fr_button: QPushButton | None = None
         self.back_button: QPushButton | None = None
         self.pin_button: QPushButton | None = None
+        self.diff_vs_bundled_button: QPushButton | None = None
+        self.tts_read_button: QPushButton | None = None
+        self._tts_pill: QWidget | None = None
         self._root_dir: Path | None = None
 
         outer = QVBoxLayout(self)
@@ -130,9 +215,58 @@ class PlaybookViewer(NeonPanelFrame):
         )
         self.scroll_area.setVerticalScrollBar(self._v_scroll)
         self.scroll_area.setHorizontalScrollBar(self._h_scroll)
+
+        self.find_bar = PaneFindBar(
+            targets_provider=self.searchable_text_targets,
+            scroll_area=self.scroll_area,
+            extract_text_provider=self.get_searchable_plain_text,
+            parent=self,
+        )
+        self.find_bar.status_message_requested.connect(
+            lambda msg, _ms: self.status_message.emit(msg)
+        )
+        outer.addWidget(self.find_bar)
         outer.addWidget(self.scroll_area)
 
         self.clear_view()
+
+    def attach_tts_pill(self, pill: QWidget) -> None:
+        self._tts_pill = pill
+        if hasattr(pill, "reposition_in_parent"):
+            pill.reposition_in_parent()
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        if self._tts_pill is not None and hasattr(self._tts_pill, "reposition_in_parent"):
+            self._tts_pill.reposition_in_parent()
+
+    def searchable_text_targets(
+        self,
+    ) -> list[tuple[QPlainTextEdit | QTextEdit, PaneHighlightController]]:
+        """Return live (widget, PaneHighlightController) pairs in document order."""
+        return list(self._searchable_targets)
+
+    def get_searchable_plain_text(self) -> str:
+        """Return combined plain text across prose and code blocks for Extract."""
+        parts = [w.toPlainText() for w, _c in self._searchable_targets]
+        return "\n".join(p for p in parts if p)
+
+    def get_selected_text_for_find(self) -> str:
+        """Return the active selection across prose/code blocks or selectable labels."""
+        for widget, _ctrl in self._searchable_targets:
+            cur = widget.textCursor()
+            if cur.hasSelection():
+                sel = cur.selectedText().replace("\u2029", "\n").strip()
+                if sel:
+                    return sel
+        container = self.scroll_area.widget()
+        if container is not None:
+            for lbl in container.findChildren(QLabel):
+                if lbl.hasSelectedText():
+                    sel = lbl.selectedText().replace("\u2029", "\n").strip()
+                    if sel:
+                        return sel
+        return ""
 
     def _replace_scroll_widget(self, container: QWidget) -> None:
         """Detach old scroll content safely via deleteLater to avoid deleting an active clicked button mid-signal."""
@@ -214,6 +348,8 @@ class PlaybookViewer(NeonPanelFrame):
         self.current_playbook_id = None
         self.current_record = None
         self.code_widgets.clear()
+        self.prose_widgets.clear()
+        self._searchable_targets.clear()
         self.related_buttons.clear()
         self.error_code_buttons.clear()
         self.linked_script_cards.clear()
@@ -228,6 +364,8 @@ class PlaybookViewer(NeonPanelFrame):
         self.copy_fr_button = None
         self.back_button = None
         self.pin_button = None
+        self.diff_vs_bundled_button = None
+        self.tts_read_button = None
 
         container = QWidget()
         container.setStyleSheet("background: transparent;")
@@ -264,6 +402,8 @@ class PlaybookViewer(NeonPanelFrame):
         self.current_record = record
         self.current_playbook_id = str(record["id"])
         self.code_widgets.clear()
+        self.prose_widgets.clear()
+        self._searchable_targets.clear()
         self.related_buttons.clear()
         self.error_code_buttons.clear()
         self.linked_script_cards.clear()
@@ -277,6 +417,8 @@ class PlaybookViewer(NeonPanelFrame):
         self.copy_en_button = None
         self.copy_fr_button = None
         self.pin_button = None
+        self.diff_vs_bundled_button = None
+        self.tts_read_button = None
 
         resolved_scripts = list(linked_scripts or [])
 
@@ -309,6 +451,8 @@ class PlaybookViewer(NeonPanelFrame):
         root_layout.addStretch(1)
         self._replace_scroll_widget(container)
         self.scroll_area.verticalScrollBar().setValue(0)
+        if self.find_bar.isVisible():
+            self.find_bar.refresh_matches(reset_index=True)
         self.playbook_changed.emit(self.current_playbook_id)
 
     def _build_header_card(
@@ -353,6 +497,15 @@ class PlaybookViewer(NeonPanelFrame):
             ovr_lbl.setObjectName("overrideBadge")
             ovr_lbl.setToolTip("User overlay file overrides the bundled playbook")
             top_row.addWidget(ovr_lbl)
+            self.diff_vs_bundled_button = QPushButton("⇄ Diff vs Bundled", card)
+            self.diff_vs_bundled_button.setObjectName("DiffVsBundledButton")
+            self.diff_vs_bundled_button.setCursor(Qt.CursorShape.PointingHandCursor)
+            self.diff_vs_bundled_button.setStyleSheet("padding: 3px 10px; font-size: 12px;")
+            self.diff_vs_bundled_button.setToolTip(
+                "Compare this user_playbooks/ override against the bundled playbook (Ctrl+Alt+Shift+D)"
+            )
+            self.diff_vs_bundled_button.clicked.connect(self.diff_vs_bundled_requested.emit)
+            top_row.addWidget(self.diff_vs_bundled_button)
         elif record.get("source") == "user":
             usr_lbl = _pill_label("USER PLAYBOOK", "#064E3B", "#10B981", "#6EE7B7", card)
             top_row.addWidget(usr_lbl)
@@ -387,6 +540,15 @@ class PlaybookViewer(NeonPanelFrame):
             lambda _checked=False, target=pb_id: self.pin_toggled.emit(target)
         )
         top_row.addWidget(self.pin_button)
+
+        self.tts_read_button = QPushButton("🔊", card)
+        self.tts_read_button.setObjectName("ttsReadButton")
+        self.tts_read_button.setFixedWidth(32)
+        self.tts_read_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.tts_read_button.setToolTip("Read this playbook aloud offline (EN / FR)")
+        self.tts_read_button.setStyleSheet("padding: 3px 6px; font-size: 13px;")
+        self.tts_read_button.clicked.connect(self.tts_read_requested.emit)
+        top_row.addWidget(self.tts_read_button)
 
         rel_path = str(record.get("path", ""))
         copy_path_btn = QPushButton("Copy Path", card)
@@ -621,12 +783,12 @@ class PlaybookViewer(NeonPanelFrame):
         else:
             for block in section.blocks:
                 if isinstance(block, ProseBlock):
-                    prose = QLabel(block.html, body_widget)
-                    prose.setWordWrap(True)
-                    prose.setOpenExternalLinks(False)
-                    prose.setTextInteractionFlags(Qt.TextInteractionFlag.TextBrowserInteraction)
-                    prose.linkActivated.connect(self._handle_link)
-                    prose.setStyleSheet("background: transparent; color: #DCE4EE; font-size: 13px;")
+                    prose = _PlaybookProseBrowser(block.html, body_widget)
+                    prose.anchorClicked.connect(lambda url: self._handle_link(url.toString()))
+                    prose.ctrl_word_clicked.connect(self.ctrl_word_clicked.emit)
+                    prose_ctrl = PaneHighlightController(prose, parent=prose)
+                    self.prose_widgets.append(prose)
+                    self._searchable_targets.append((prose, prose_ctrl))
                     layout.addWidget(prose)
                 elif isinstance(block, CodeBlock):
                     cw = CodeBlockWidget(
@@ -636,7 +798,9 @@ class PlaybookViewer(NeonPanelFrame):
                         parent=body_widget,
                     )
                     cw.copied.connect(self.status_message.emit)
+                    code_ctrl = PaneHighlightController(cw.editor, parent=cw.editor)
                     self.code_widgets.append(cw)
+                    self._searchable_targets.append((cw.editor, code_ctrl))
                     layout.addWidget(cw)
 
         outer.addWidget(body_widget, stretch=1)

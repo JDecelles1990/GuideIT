@@ -101,6 +101,8 @@ def _close_window_cleanly(window: UnifiedShellWindow, app: QApplication) -> None
     window._force_quit = True
     if hasattr(window, "shutdown_ollama"):
         window.shutdown_ollama()
+    if hasattr(window, "_close_resources_window"):
+        window._close_resources_window()
     if hasattr(window, "playbooks_workspace") and hasattr(
         window.playbooks_workspace, "shutdown_workers"
     ):

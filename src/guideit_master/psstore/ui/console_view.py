@@ -22,13 +22,24 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from guideit_master.core.pii_scrubber import format_scrub_summary
 from guideit_master.psstore.repositories.catalog_repo import RunHistoryRecord
 from guideit_master.psstore.services.report_service import ReportService
 from guideit_master.psstore.services.runner import RunResult
+from guideit_master.ui.widgets.pane_power_tools import (
+    LineNumberGutter,
+    PaneFindBar,
+    PaneHighlightController,
+    attach_line_number_gutter,
+)
 
 
 class ConsoleView(QTabWidget):
     status_message_requested = Signal(str, int)
+    scrub_pii_toggled = Signal(bool)
+    copy_scrubbed_requested = Signal()
+    extract_entities_requested = Signal()
+    diff_vs_bundled_requested = Signal()
 
     def __init__(
         self,
@@ -84,6 +95,18 @@ class ConsoleView(QTabWidget):
         self.exit_code_label.setStyleSheet("color: #9ca3af; font-size: 12px;")
         metrics_bar.addWidget(self.exit_code_label)
         metrics_bar.addStretch()
+
+        self.scrub_pii_btn = QPushButton("🛡️ Scrub PII")
+        self.scrub_pii_btn.setObjectName("ScrubPiiToggle")
+        self.scrub_pii_btn.setCheckable(True)
+        self.scrub_pii_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.scrub_pii_btn.setToolTip(
+            "When enabled, masks emails, public IPs, GUIDs, secrets, phones, and user paths "
+            "in Copy Ticket Report (Ctrl+Shift+T) and Save Report... (Ctrl+S) without altering Raw Console"
+        )
+        self._apply_scrub_toggle_style(False)
+        self.scrub_pii_btn.toggled.connect(self._on_scrub_pii_toggled)
+        metrics_bar.addWidget(self.scrub_pii_btn)
 
         self.copy_report_btn = QPushButton("📋 Copy Ticket Report")
         self.copy_report_btn.setObjectName("ReportButton")
@@ -153,6 +176,25 @@ class ConsoleView(QTabWidget):
 
         toolbar = QHBoxLayout()
         toolbar.addStretch()
+        self.copy_scrubbed_btn = QPushButton("🛡️ Copy Scrubbed")
+        self.copy_scrubbed_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.copy_scrubbed_btn.setToolTip(
+            "Copy PII-scrubbed selection or full Raw Console output without modifying the console (Ctrl+Alt+P)"
+        )
+        self.copy_scrubbed_btn.setStyleSheet("font-size: 11px; padding: 2px 8px;")
+        self.copy_scrubbed_btn.clicked.connect(self.copy_scrubbed_requested.emit)
+        toolbar.addWidget(self.copy_scrubbed_btn)
+
+        self.extract_entities_btn = QPushButton("🔍")
+        self.extract_entities_btn.setObjectName("ExtractEntitiesButton")
+        self.extract_entities_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.extract_entities_btn.setToolTip(
+            "Open Smart Entity Extractor to pull IPs, UPNs, GUIDs, Event IDs, and errors (Ctrl+Alt+Q)"
+        )
+        self.extract_entities_btn.setStyleSheet("font-size: 11px; padding: 2px 8px;")
+        self.extract_entities_btn.clicked.connect(self.extract_entities_requested.emit)
+        toolbar.addWidget(self.extract_entities_btn)
+
         self.clear_console_btn = QPushButton("Clear Console")
         self.clear_console_btn.setToolTip("Clear Raw Console output (Ctrl+L)")
         self.clear_console_btn.setStyleSheet("font-size: 11px; padding: 2px 8px;")
@@ -163,15 +205,48 @@ class ConsoleView(QTabWidget):
         self.raw_console = QPlainTextEdit()
         self.raw_console.setObjectName("ConsoleView")
         self.raw_console.setReadOnly(True)
+        self.raw_console_gutter: LineNumberGutter = attach_line_number_gutter(self.raw_console)
+        self.raw_console_highlighter = PaneHighlightController(self.raw_console, parent=self.raw_tab)
+        self.raw_find_bar = PaneFindBar(
+            editor=self.raw_console,
+            highlight_controller=self.raw_console_highlighter,
+            parent=self.raw_tab,
+        )
+        self.raw_find_bar.status_message_requested.connect(self.status_message_requested.emit)
+        layout.addWidget(self.raw_find_bar)
         layout.addWidget(self.raw_console, 1)
 
     def _init_code_tab(self) -> None:
         layout = QVBoxLayout(self.code_tab)
         layout.setContentsMargins(12, 12, 12, 12)
+        layout.setSpacing(6)
+
+        code_toolbar = QHBoxLayout()
+        code_toolbar.addStretch()
+        self.diff_vs_bundled_btn = QPushButton("⇄ Diff vs Bundled")
+        self.diff_vs_bundled_btn.setObjectName("DiffVsBundledButton")
+        self.diff_vs_bundled_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.diff_vs_bundled_btn.setToolTip(
+            "Compare this user_scripts/ override side-by-side against the bundled script (Ctrl+Alt+Shift+D)"
+        )
+        self.diff_vs_bundled_btn.setStyleSheet("font-size: 11px; padding: 2px 8px;")
+        self.diff_vs_bundled_btn.setVisible(False)
+        self.diff_vs_bundled_btn.clicked.connect(self.diff_vs_bundled_requested.emit)
+        code_toolbar.addWidget(self.diff_vs_bundled_btn)
+        layout.addLayout(code_toolbar)
 
         self.code_preview = QPlainTextEdit()
         self.code_preview.setObjectName("CodePreview")
         self.code_preview.setReadOnly(True)
+        self.code_preview_gutter: LineNumberGutter = attach_line_number_gutter(self.code_preview)
+        self.code_preview_highlighter = PaneHighlightController(self.code_preview, parent=self.code_tab)
+        self.code_find_bar = PaneFindBar(
+            editor=self.code_preview,
+            highlight_controller=self.code_preview_highlighter,
+            parent=self.code_tab,
+        )
+        self.code_find_bar.status_message_requested.connect(self.status_message_requested.emit)
+        layout.addWidget(self.code_find_bar)
         layout.addWidget(self.code_preview, 1)
 
     def _init_history_tab(self) -> None:
@@ -208,16 +283,25 @@ class ConsoleView(QTabWidget):
         if category:
             self._current_script_category = category
 
+    def set_diff_vs_bundled_available(self, available: bool) -> None:
+        self.diff_vs_bundled_btn.setVisible(bool(available))
+
     def set_script_source(self, code: str) -> None:
         self.code_preview.setPlainText(code)
+        if self.code_find_bar.isVisible():
+            self.code_find_bar.refresh_matches(reset_index=False)
 
     def clear_raw_output(self) -> None:
         self.raw_console.clear()
+        if self.raw_find_bar.isVisible():
+            self.raw_find_bar.refresh_matches(reset_index=False)
 
     def append_raw_output(self, text: str) -> None:
         self.raw_console.moveCursor(self.raw_console.textCursor().MoveOperation.End)
         self.raw_console.insertPlainText(text)
         self.raw_console.moveCursor(self.raw_console.textCursor().MoveOperation.End)
+        if self.raw_find_bar.isVisible():
+            self.raw_find_bar.refresh_matches(reset_index=False)
 
     def display_run_result(
         self,
@@ -310,30 +394,101 @@ class ConsoleView(QTabWidget):
 
         self.setCurrentIndex(0)
 
+    def _apply_scrub_toggle_style(self, enabled: bool) -> None:
+        if enabled:
+            self.scrub_pii_btn.setStyleSheet(
+                "QPushButton#ScrubPiiToggle { "
+                "background-color: rgba(120, 53, 15, 0.85); color: #fde68a; "
+                "border: 1px solid #f59e0b; border-radius: 6px; "
+                "padding: 5px 10px; font-weight: 700; font-size: 12px; } "
+                "QPushButton#ScrubPiiToggle:hover { "
+                "background-color: rgba(146, 64, 14, 0.95); border-color: #38bdf8; color: #ffffff; }"
+            )
+        else:
+            self.scrub_pii_btn.setStyleSheet(
+                "QPushButton#ScrubPiiToggle { "
+                "background-color: rgba(30, 41, 59, 0.72); color: #cbd5e1; "
+                "border: 1px solid rgba(148, 163, 184, 0.30); border-radius: 6px; "
+                "padding: 5px 10px; font-weight: 600; font-size: 12px; } "
+                "QPushButton#ScrubPiiToggle:hover { "
+                "border-color: #38bdf8; color: #ffffff; }"
+            )
+
+    def is_scrub_pii_enabled(self) -> bool:
+        return self.scrub_pii_btn.isChecked()
+
+    def set_scrub_pii_enabled(self, enabled: bool) -> None:
+        flag = bool(enabled)
+        self.scrub_pii_btn.blockSignals(True)
+        try:
+            self.scrub_pii_btn.setChecked(flag)
+            self._apply_scrub_toggle_style(flag)
+        finally:
+            self.scrub_pii_btn.blockSignals(False)
+
+    def _on_scrub_pii_toggled(self, checked: bool) -> None:
+        self._apply_scrub_toggle_style(checked)
+        self.scrub_pii_toggled.emit(bool(checked))
+
+    def export_html_report_to_path(self, file_path: Path | str) -> Path | None:
+        """Export the active execution result as a standalone HTML report (honoring Scrub PII)."""
+        if not self._current_result:
+            return None
+        title = self._current_script_title or self._current_result.script_title or "execution_report"
+        category = self._current_script_category or self._current_result.script_category or "System"
+        scrub_enabled = self.is_scrub_pii_enabled()
+        saved_path = self.report_service.save_html_report(
+            file_path=file_path,
+            script_title=title,
+            result=self._current_result,
+            script_category=category,
+            scrub_pii=scrub_enabled,
+        )
+        if scrub_enabled and self.report_service.last_scrub_result is not None:
+            summary = format_scrub_summary(self.report_service.last_scrub_result.counts)
+            self.status_message_requested.emit(
+                f"💾 Saved PII-scrubbed HTML report to {saved_path.name} ({summary})!",
+                5000,
+            )
+        else:
+            self.status_message_requested.emit(
+                f"💾 Saved HTML Ticket Report to {saved_path.name}!",
+                5000,
+            )
+        return saved_path
+
     def _on_copy_report_clicked(self) -> None:
         if not self._current_result:
             return
         title = self._current_script_title or self._current_result.script_title or "PowerShell Execution"
         category = self._current_script_category or self._current_result.script_category or "System"
+        scrub_enabled = self.is_scrub_pii_enabled()
         success = self.report_service.copy_ticket_report_to_clipboard(
             script_title=title,
             result=self._current_result,
             script_category=category,
+            scrub_pii=scrub_enabled,
         )
         if success:
             orig_text = self.copy_report_btn.text()
             self.copy_report_btn.setText("✓ Report Copied!")
             QTimer.singleShot(2000, lambda: self.copy_report_btn.setText(orig_text))
-            self.status_message_requested.emit(
-                "📋 Copied Rich-Text Ticket Report (HTML + Markdown) to Windows Clipboard!",
-                4000,
-            )
+            if scrub_enabled and self.report_service.last_scrub_result is not None:
+                summary = format_scrub_summary(self.report_service.last_scrub_result.counts)
+                self.status_message_requested.emit(
+                    f"🛡️ Copied PII-scrubbed Ticket Report ({summary}) to Clipboard!",
+                    4500,
+                )
+            else:
+                self.status_message_requested.emit(
+                    "📋 Copied Rich-Text Ticket Report (HTML + Markdown) to Windows Clipboard!",
+                    4000,
+                )
 
     def _on_save_report_clicked(self) -> None:
         if not self._current_result:
             return
         title = self._current_script_title or self._current_result.script_title or "execution_report"
-        category = self._current_script_category or self._current_result.script_category or "System"
         slug = "".join(c if c.isalnum() or c in ("-", "_") else "_" for c in title).strip("_")
         now_str = datetime.now().strftime("%Y%m%d_%H%M%S")
         default_name = f"Report_{slug}_{now_str}.html"
@@ -348,16 +503,7 @@ class ConsoleView(QTabWidget):
         )
         if file_path:
             try:
-                saved_path = self.report_service.save_html_report(
-                    file_path=file_path,
-                    script_title=title,
-                    result=self._current_result,
-                    script_category=category,
-                )
-                self.status_message_requested.emit(
-                    f"💾 Saved HTML Ticket Report to {saved_path.name}!",
-                    5000,
-                )
+                self.export_html_report_to_path(file_path)
             except Exception as e:
                 QMessageBox.critical(self, "Export Failed", f"Failed to save report: {e}")
 

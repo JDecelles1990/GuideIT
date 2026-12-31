@@ -23,7 +23,9 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from guideit_master.core.entity_extractor import ScriptParamCandidate
 from guideit_master.core.event_bus import AppEventBus
+from guideit_master.core.split_diff_engine import resolve_override_baseline_pair
 from guideit_master.paths import is_frozen
 from guideit_master.psstore.repositories.catalog_repo import CatalogRepo, ScriptRecord
 from guideit_master.psstore.services.clipboard_service import ClipboardService
@@ -50,6 +52,7 @@ from guideit_master.services.cross_link_service import (
 from guideit_master.services.skill_document_service import SkillDocumentService
 from guideit_master.services.user_state_service import UserStateService
 from guideit_master.ui.flow_layout import FlowLayout
+from guideit_master.ui.dialogs.split_diff_dialog import SplitDiffDialog
 from guideit_master.ui.neon_fx import (
     SCRIPTS_PALETTE,
     AnimatedGradientLabel,
@@ -140,6 +143,7 @@ class ScriptsWorkspaceWidget(QWidget):
         self.used_in_playbook_buttons: dict[str, QPushButton] = {}
         self.favorite_script_buttons: dict[str, QPushButton] = {}
         self.recent_script_buttons: dict[str, QPushButton] = {}
+        self.last_diff_dialog: SplitDiffDialog | None = None
 
         self._init_ui()
         self._init_watcher()
@@ -367,6 +371,9 @@ class ScriptsWorkspaceWidget(QWidget):
         layout.addLayout(action_bar)
 
         self.console_view = ConsoleView(report_service=self.report_service)
+        self.console_view.set_scrub_pii_enabled(
+            self.user_state_service.get_scrub_pii_reports()
+        )
         layout.addWidget(self.console_view, 1)
 
     def _refresh_watched_dirs(self) -> None:
@@ -422,6 +429,8 @@ class ScriptsWorkspaceWidget(QWidget):
 
         self.param_form.values_changed.connect(self._on_param_values_changed)
         self.console_view.status_message_requested.connect(self._emit_status)
+        self.console_view.scrub_pii_toggled.connect(self._on_scrub_pii_toggled)
+        self.console_view.diff_vs_bundled_requested.connect(self.open_diff_vs_bundled)
 
         self.runner.started.connect(self._on_run_started)
         self.runner.batch_progress.connect(self._on_batch_progress)
@@ -848,6 +857,123 @@ class ScriptsWorkspaceWidget(QWidget):
             self.param_form.reset_to_defaults()
             self._emit_status("↺ Parameters reset to script defaults", 2500)
 
+    def _current_script_override_pair(
+        self,
+        script: ScriptRecord | None = None,
+    ) -> tuple[Path, Path] | None:
+        target = script if script is not None else self._current_script
+        if target is None or self.scanner.user_scripts_dir is None:
+            return None
+        bundled_path, override_path = resolve_override_baseline_pair(
+            target.relative_path,
+            "script",
+            self.scanner.scripts_dir.parent,
+            self.scanner.user_scripts_dir.parent,
+        )
+        if bundled_path is not None and override_path is not None:
+            return bundled_path, override_path
+        return None
+
+    def open_diff_vs_bundled(self, *, exec_dialog: bool = True) -> SplitDiffDialog | None:
+        """Open side-by-side SplitDiffDialog comparing active user_scripts override to bundled."""
+        if self._current_script is None:
+            return None
+        pair = self._current_script_override_pair(self._current_script)
+        if pair is None:
+            return None
+        bundled_path, override_path = pair
+        left_text = bundled_path.read_text(encoding="utf-8", errors="replace")
+        right_text = override_path.read_text(encoding="utf-8", errors="replace")
+        dlg = SplitDiffDialog(
+            left_text=left_text,
+            right_text=right_text,
+            left_label=f"Bundled: {self._current_script.relative_path}",
+            right_label=f"Override: user_scripts/{self._current_script.relative_path}",
+            window_title=f"Diff vs Bundled — {self._current_script.relative_path}",
+            parent=self,
+        )
+        self.last_diff_dialog = dlg
+        if exec_dialog:
+            dlg.exec()
+        return dlg
+
+    def _on_scrub_pii_toggled(self, enabled: bool) -> None:
+        self.user_state_service.set_scrub_pii_reports(enabled)
+        state = "ON" if enabled else "OFF"
+        self._emit_status(f"🛡️ Report PII scrubbing turned {state}", 2500)
+
+    def get_active_script_param_candidates(self) -> list[ScriptParamCandidate]:
+        """Return typed parameter candidates for the currently selected script."""
+        if self._current_script is None or not self._current_script.params:
+            return []
+        candidates: list[ScriptParamCandidate] = []
+        for raw_p in self._current_script.params:
+            name = str(raw_p.get("name", "")).strip()
+            if not name:
+                continue
+            raw_type = str(raw_p.get("type", "string")).strip().lower()
+            if raw_type in ("int", "integer"):
+                ptype = "int"
+                min_v = int(raw_p["min"]) if raw_p.get("min") is not None else None
+                max_v = int(raw_p["max"]) if raw_p.get("max") is not None else None
+            elif raw_type == "bool":
+                ptype = "bool"
+                min_v = None
+                max_v = None
+            else:
+                ptype = "string"
+                min_v = None
+                max_v = None
+            candidates.append(
+                ScriptParamCandidate(
+                    name=name,
+                    param_type=ptype,  # type: ignore[arg-type]
+                    min_val=min_v,
+                    max_val=max_v,
+                )
+            )
+        return candidates
+
+    def set_active_script_param_value(
+        self,
+        param_name: str,
+        raw_value: str,
+    ) -> tuple[bool, str]:
+        """Validate and inject an extracted entity directly into the active script parameter."""
+        if self._current_script is None:
+            return False, "No script selected."
+        target_def = next(
+            (p for p in (self._current_script.params or []) if p.get("name") == param_name),
+            None,
+        )
+        if target_def is None:
+            return False, f"Parameter -{param_name} not found on active script."
+
+        raw_type = str(target_def.get("type", "string")).strip().lower()
+        coerced: Any
+        if raw_type in ("int", "integer"):
+            try:
+                int_val = int(str(raw_value).strip())
+            except ValueError:
+                return False, f"'{raw_value}' is not a valid integer for -{param_name}."
+            min_v = target_def.get("min")
+            max_v = target_def.get("max")
+            if min_v is not None and int_val < int(min_v):
+                return False, f"{int_val} is below min ({min_v}) for -{param_name}."
+            if max_v is not None and int_val > int(max_v):
+                return False, f"{int_val} exceeds max ({max_v}) for -{param_name}."
+            coerced = int_val
+        elif raw_type == "bool":
+            return False, f"Cannot inject entity into boolean parameter -{param_name}."
+        else:
+            coerced = str(raw_value).strip()
+
+        self.param_form.set_parameter_values({param_name: coerced})
+        self._on_param_values_changed(self.param_form.get_parameter_values())
+        msg = f"⚡ Set -{param_name} = {coerced}"
+        self._emit_status(msg, 3500)
+        return True, msg
+
     def _switch_console_tab(self, index: int) -> None:
         if 0 <= index < self.console_view.count():
             self.console_view.setCurrentIndex(index)
@@ -1200,6 +1326,9 @@ class ScriptsWorkspaceWidget(QWidget):
 
         self.synopsis_label.setText(script.synopsis or "No synopsis available.")
         self.console_view.set_script_context(script.title, script.category)
+        self.console_view.set_diff_vs_bundled_available(
+            self._current_script_override_pair(script) is not None
+        )
         self.refresh_reverse_playbook_links()
 
         self.param_form.load_script(script)

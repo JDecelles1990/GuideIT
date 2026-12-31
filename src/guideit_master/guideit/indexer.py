@@ -17,6 +17,7 @@ from guideit_master.paths import (
     get_bundle_dir,
     get_guideit_db_path,
     get_playbooks_dir,
+    get_taxonomy_bridge_path,
     get_taxonomy_dir,
     get_user_playbooks_dir,
     resolve_effective_playbooks,
@@ -199,6 +200,7 @@ def build_index(
     db_path: Path | None = None,
     *,
     user_playbooks_dir: Path | None = None,
+    refresh_taxonomy_bridge: bool = False,
 ) -> IndexStats:
     """Parse all effective playbooks and atomically rebuild the SQLite FTS5 database."""
     resolved_root = (root_dir if root_dir is not None else get_bundle_dir()).resolve()
@@ -296,6 +298,16 @@ def build_index(
             tmp_db.unlink()
         raise
 
+    if refresh_taxonomy_bridge:
+        from guideit_master.guideit.taxonomy_bridge import export_taxonomy_bridge_json
+
+        export_taxonomy_bridge_json(
+            output_path=get_taxonomy_bridge_path(data_dir=target_db.parent),
+            root_dir=resolved_root,
+            db_path=target_db,
+            user_playbooks_dir=effective_user_dir,
+        )
+
     return IndexStats(
         db_path=str(target_db),
         indexed_count=len(playbooks),
@@ -313,6 +325,7 @@ def upsert_playbook_in_index(
     is_override: bool = False,
     root_dir: Path | None = None,
     user_playbooks_dir: Path | None = None,
+    refresh_taxonomy_bridge: bool = False,
 ) -> Playbook:
     """Incrementally upsert one playbook file into ``playbooks`` and ``playbooks_fts``."""
     resolved_root = (root_dir if root_dir is not None else get_bundle_dir()).resolve()
@@ -333,6 +346,16 @@ def upsert_playbook_in_index(
         _upsert_playbook_rows(conn, pb)
         _refresh_index_meta(conn, resolved_root, effective_user_dir)
         conn.commit()
+
+    if refresh_taxonomy_bridge:
+        from guideit_master.guideit.taxonomy_bridge import export_taxonomy_bridge_json
+
+        export_taxonomy_bridge_json(
+            output_path=get_taxonomy_bridge_path(data_dir=target_db.parent),
+            root_dir=resolved_root,
+            db_path=target_db,
+            user_playbooks_dir=effective_user_dir,
+        )
     return pb
 
 

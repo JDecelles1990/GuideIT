@@ -30,7 +30,14 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from guideit_master.ai.ollama_explain_service import OllamaExplainClient
+from guideit_master.ai.ollama_explain_spec import ExplainRequest
 from guideit_master.core.event_bus import AppEventBus
+from guideit_master.core.pii_scrubber import (
+    PiiScrubResult,
+    format_scrub_summary,
+    scrub_plain_text,
+)
 from guideit_master.guideit.models import ValidationReport
 from guideit_master.guideit.taxonomy_bridge import (
     ensure_taxonomy_bridge_current,
@@ -51,14 +58,24 @@ from guideit_master.psstore.services.scanner import ScriptScanner
 from guideit_master.psstore.services.startup_service import StartupService
 from guideit_master.psstore.ui.launcher_view import ScriptsWorkspaceWidget
 from guideit_master.services.cross_link_service import CrossLinkService, coerce_param_overrides
-from guideit_master.services.ollama_service import OllamaClient
+from guideit_master.services.ollama_service import SCOPE_PLAYBOOK_DOC, OllamaClient
 from guideit_master.services.unified_search import UnifiedSearchResponse, search_all
 from guideit_master.services.user_state_service import UserStateService
 from guideit_master.ui.backdrop_fx import install_backdrop_fx
 from guideit_master.ui.custom_title_bar import CustomTitleBar
+from guideit_master.ui.dialogs.entity_extractor_dialog import EntityExtractorDialog
+from guideit_master.ui.dialogs.resources_dialog import ResourcesDialog
 from guideit_master.ui.effects import GlowItemDelegate, install_item_view_glow_recursive
+from guideit_master.ui.explain_context_helper import attach_explain_context_action
 from guideit_master.ui.neon_fx import FX_MODE_META, SCRIPTS_PALETTE, NeonFxClock
 from guideit_master.ui.ollama_context_menu import OllamaContextMenuController
+from guideit_master.ui.widgets.explain_technically_bubble import ExplainTechnicallyBubble
+from guideit_master.ui.widgets.neon_fx_widgets import (
+    BackdropClickRippleOverlay,
+    set_glass_context_menu_enabled,
+)
+from guideit_master.ui.widgets.pane_power_tools import PaneFindBar
+from guideit_master.ui.widgets.tts_playbook_reader import PlaybookTtsController
 
 logger = logging.getLogger(__name__)
 
@@ -140,6 +157,8 @@ class UnifiedShellWindow(QMainWindow):
         playbooks_root_dir: Path | None = None,
         guideit_db_path: Path | None = None,
         ollama_client: OllamaClient | None = None,
+        explain_client: OllamaExplainClient | None = None,
+        tts_backend: Any | None = None,
         initial_mode: int = MODE_SCRIPTS,
         initial_domain: str | None = None,
         initial_search: str | None = None,
@@ -185,6 +204,7 @@ class UnifiedShellWindow(QMainWindow):
 
         self._force_quit = False
         self._current_mode = MODE_SCRIPTS
+        self._last_focused_pane = "playbook"
         self._last_unified_response: UnifiedSearchResponse | None = None
         self._last_unified_query: str = ""
         self._playbooks_kw = {
@@ -200,15 +220,70 @@ class UnifiedShellWindow(QMainWindow):
         }
 
         self._init_ui()
+        set_glass_context_menu_enabled(
+            self.user_state_service.get_fx_glass_context_menu_enabled()
+        )
+        self.tts_controller = PlaybookTtsController(
+            self.playbooks_workspace.viewer,
+            backend=tts_backend,
+            initial_speed=self.user_state_service.get_tts_speed_multiplier(),
+            on_speed_changed=self.user_state_service.set_tts_speed_multiplier,
+            parent=self,
+        )
+        self.tts_controller.status_message_requested.connect(self.status_bar.showMessage)
+        self.playbooks_workspace.viewer.tts_read_requested.connect(
+            self.tts_controller.resume_playbook
+        )
+        self.playbooks_workspace.viewer.ctrl_word_clicked.connect(
+            self.tts_controller.jump_to_widget_offset
+        )
+        self.explain_client = (
+            explain_client if explain_client is not None else OllamaExplainClient()
+        )
+        self.explain_bubble = ExplainTechnicallyBubble(
+            client=self.explain_client,
+            event_bus=self.event_bus,
+            parent=self,
+        )
+        self.explain_bubble.copied.connect(
+            lambda msg: self.status_bar.showMessage(msg, 3000)
+        )
         self.ollama_controller = OllamaContextMenuController(
             client=ollama_client,
             event_bus=self.event_bus,
             dialog_parent=self,
+            copy_scrubbed_callback=self.copy_scrubbed_active_output,
+            extract_entities_callback=lambda src: self.open_entity_extractor(initial_source=src),
+            tts_menu_builder=self._append_playbook_tts_menu_actions,
             parent=self,
         )
+        self.last_entity_dialog: EntityExtractorDialog | None = None
+        self._resources_window: ResourcesDialog | None = None
         self.ollama_controller.attach_playbook_viewer(self.playbooks_workspace.viewer)
         self.ollama_controller.attach_raw_console(self.scripts_workspace.console_view.raw_console)
         self.ollama_controller.attach_script_source(self.scripts_workspace.console_view.code_preview)
+        attach_explain_context_action(
+            self.playbooks_workspace.viewer,
+            "playbook_viewer",
+            self.open_explain_bubble,
+        )
+        attach_explain_context_action(
+            self.scripts_workspace.console_view.raw_console,
+            "raw_console",
+            self.open_explain_bubble,
+        )
+        attach_explain_context_action(
+            self.scripts_workspace.console_view.code_preview,
+            "script_source",
+            self.open_explain_bubble,
+        )
+        if hasattr(self.playbooks_workspace.editor, "explainable_text_widgets"):
+            for editor_widget in self.playbooks_workspace.editor.explainable_text_widgets():
+                attach_explain_context_action(
+                    editor_widget,
+                    "draft_editor",
+                    self.open_explain_bubble,
+                )
         self._connect_signals()
         self._init_shortcuts()
         self._init_tray_icon()
@@ -239,11 +314,19 @@ class UnifiedShellWindow(QMainWindow):
             if isinstance(delegate, GlowItemDelegate):
                 delegate.set_neon_theme(SCRIPTS_PALETTE, self.neon_clock)
         install_backdrop_fx(self)
+        self.ripple_overlay = BackdropClickRippleOverlay(
+            self,
+            enabled=self.user_state_service.get_fx_backdrop_ripple_enabled(),
+        )
 
         self._edge_resizer = _FramelessEdgeResizer(self)
         app = QApplication.instance()
         if app is not None:
             app.installEventFilter(self._edge_resizer)
+            app.focusChanged.connect(self._on_app_focus_changed)
+
+        if self.user_state_service.get_always_on_top():
+            self.set_always_on_top(True, persist=False, announce=False)
 
     def _init_ui(self) -> None:
         central = QWidget(self)
@@ -357,6 +440,19 @@ class UnifiedShellWindow(QMainWindow):
         )
         opacity_layout.addWidget(self.opacity_label)
 
+        self.pin_on_top_btn = QPushButton("📌", opacity_container)
+        self.pin_on_top_btn.setObjectName("AlwaysOnTopButton")
+        self.pin_on_top_btn.setCheckable(True)
+        self.pin_on_top_btn.setChecked(False)
+        self.pin_on_top_btn.setProperty("pinned", False)
+        self.pin_on_top_btn.setFixedSize(30, 28)
+        self.pin_on_top_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.pin_on_top_btn.setToolTip("Toggle Always-on-Top Pin (Alt+T)")
+        self.pin_on_top_btn.clicked.connect(
+            lambda checked: self.set_always_on_top(bool(checked))
+        )
+        opacity_layout.addWidget(self.pin_on_top_btn)
+
         self.fx_mode_btn = QPushButton("", opacity_container)
         self.fx_mode_btn.setObjectName("FxModeButton")
         self.fx_mode_btn.setFixedSize(30, 28)
@@ -365,6 +461,31 @@ class UnifiedShellWindow(QMainWindow):
         self.fx_mode_btn.clicked.connect(self._on_cycle_fx_mode)
         opacity_layout.addWidget(self.fx_mode_btn)
         self._update_fx_mode_button()
+
+        self.fx_options_btn = QPushButton("🎛", opacity_container)
+        self.fx_options_btn.setObjectName("FxOptionsButton")
+        self.fx_options_btn.setFixedSize(30, 28)
+        self.fx_options_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.fx_options_btn.setToolTip("Toggle Cyber Neon FX options (live, no restart)")
+        self.fx_options_btn.setStyleSheet("padding: 0px; font-size: 13px;")
+        self.fx_options_menu = QMenu(self.fx_options_btn)
+        self.action_fx_glass_menus = QAction("Iridescent Glass Context Menus", self.fx_options_menu)
+        self.action_fx_glass_menus.setCheckable(True)
+        self.action_fx_glass_menus.setChecked(
+            self.user_state_service.get_fx_glass_context_menu_enabled()
+        )
+        self.action_fx_glass_menus.toggled.connect(self.set_fx_glass_context_menu_enabled)
+        self.fx_options_menu.addAction(self.action_fx_glass_menus)
+
+        self.action_fx_backdrop_ripples = QAction("Backdrop Click Ripples", self.fx_options_menu)
+        self.action_fx_backdrop_ripples.setCheckable(True)
+        self.action_fx_backdrop_ripples.setChecked(
+            self.user_state_service.get_fx_backdrop_ripple_enabled()
+        )
+        self.action_fx_backdrop_ripples.toggled.connect(self.set_fx_backdrop_ripple_enabled)
+        self.fx_options_menu.addAction(self.action_fx_backdrop_ripples)
+        self.fx_options_btn.setMenu(self.fx_options_menu)
+        opacity_layout.addWidget(self.fx_options_btn)
 
         header_layout.addWidget(opacity_container)
         central_layout.addWidget(self.shell_header)
@@ -452,11 +573,17 @@ class UnifiedShellWindow(QMainWindow):
         self.playbooks_workspace.status_message_requested.connect(self.status_bar.showMessage)
         self.playbooks_workspace.validation_report_updated.connect(self._update_health_pill)
         self.playbooks_workspace.index_status_updated.connect(self.index_status_label.setText)
-        self.btn_useful_tools.clicked.connect(self.playbooks_workspace.open_resources_dialog)
+        self.btn_useful_tools.clicked.connect(self.open_resources_dialog)
         self.health_pill_btn.clicked.connect(self.playbooks_workspace.show_validation_dialog)
 
         self.scripts_workspace.status_message_requested.connect(self.status_bar.showMessage)
         self.scripts_workspace.startup_toggled.connect(self._on_sidebar_startup_toggled)
+        self.scripts_workspace.console_view.copy_scrubbed_requested.connect(
+            self.copy_scrubbed_active_output
+        )
+        self.scripts_workspace.console_view.extract_entities_requested.connect(
+            lambda: self.open_entity_extractor(initial_source="raw_console")
+        )
         self.scripts_workspace.script_changed.connect(
             lambda _path: self.ollama_controller.invalidate_pending()
         )
@@ -471,6 +598,8 @@ class UnifiedShellWindow(QMainWindow):
         )
         self.event_bus.run_script_requested.connect(self._on_run_script_requested)
         self.event_bus.open_playbook_requested.connect(self._on_open_playbook_requested)
+        self.event_bus.search_guideit_requested.connect(self._on_search_guideit_requested)
+        self.event_bus.draft_promoted.connect(self._on_draft_promoted)
         self.event_bus.catalog_synced.connect(self._on_catalog_synced)
         self.event_bus.playbooks_reindexed.connect(self._on_playbooks_reindexed)
         self.omnibox_input.textChanged.connect(self._on_omnibox_text_changed)
@@ -545,7 +674,10 @@ class UnifiedShellWindow(QMainWindow):
         self._register_shortcut(
             "open_scripts_folder", "Ctrl+O", self.scripts_workspace.open_scripts_folder
         )
-        self._register_shortcut("focus_search", "Ctrl+F", self._focus_search_input)
+        self._register_shortcut("focus_search", "Ctrl+F", self._handle_ctrl_f)
+        self._register_shortcut(
+            "pane_find", "Ctrl+Shift+F", self.open_active_pane_find
+        )
         self._register_shortcut(
             "focus_playbook_search", "Ctrl+K", self._focus_playbook_search
         )
@@ -553,7 +685,7 @@ class UnifiedShellWindow(QMainWindow):
             "focus_unified_search", "Ctrl+Shift+K", self._focus_unified_search
         )
         self._register_shortcut(
-            "useful_tools", "Ctrl+T", self.playbooks_workspace.open_resources_dialog
+            "useful_tools", "Ctrl+T", self.open_resources_dialog
         )
         self._register_shortcut(
             "reset_playbook_filters", "Ctrl+R", self.playbooks_workspace.reset_all
@@ -581,6 +713,11 @@ class UnifiedShellWindow(QMainWindow):
             "Ctrl+E",
             self._shortcut_edit_playbook,
         )
+        self._register_shortcut(
+            "import_drafts",
+            "Ctrl+Shift+I",
+            self._shortcut_import_drafts,
+        )
         self._register_shortcut("sync_catalog", "F5", self._sync_all_libraries)
         self._register_shortcut("escape_action", "Esc", self._handle_escape)
         self._register_shortcut(
@@ -597,6 +734,11 @@ class UnifiedShellWindow(QMainWindow):
             "clear_checked_scripts",
             "Ctrl+Shift+D",
             self.scripts_workspace._shortcut_clear_checked,
+        )
+        self._register_shortcut(
+            "split_diff",
+            "Ctrl+Alt+Shift+D",
+            self.open_active_split_diff,
         )
 
         # Core technician script actions & parameters
@@ -642,6 +784,16 @@ class UnifiedShellWindow(QMainWindow):
             "save_html_report", "Ctrl+S", self.scripts_workspace._shortcut_save_report
         )
         self._register_shortcut(
+            "copy_scrubbed_pii",
+            "Ctrl+Alt+P",
+            self.copy_scrubbed_active_output,
+        )
+        self._register_shortcut(
+            "open_entity_extractor",
+            "Ctrl+Alt+Q",
+            self.open_entity_extractor,
+        )
+        self._register_shortcut(
             "clear_console", "Ctrl+L", self.scripts_workspace._shortcut_clear_console
         )
 
@@ -651,6 +803,7 @@ class UnifiedShellWindow(QMainWindow):
         )
         self._register_shortcut("opacity_decrease", "Ctrl+-", lambda: self._adjust_opacity(-5))
         self._register_shortcut("opacity_reset", "Ctrl+0", self._reset_opacity)
+        self._register_shortcut("toggle_always_on_top", "Alt+T", self.toggle_always_on_top)
         self._register_shortcut("quit_app", "Ctrl+Q", self.quit_application)
 
         try:
@@ -709,6 +862,32 @@ class UnifiedShellWindow(QMainWindow):
                 self.set_mode(MODE_SCRIPTS)
             self.scripts_workspace.toggle_sidebar()
 
+    def _open_playbook_viewer_find(self) -> PaneFindBar:
+        """Open and focus PlaybookViewer's PaneFindBar, pre-filling any trimmed selection."""
+        pb_viewer = self.playbooks_workspace.viewer
+        sel = pb_viewer.get_selected_text_for_find()
+        pb_viewer.find_bar.open_bar(prefill=sel or None)
+        return pb_viewer.find_bar
+
+    def _handle_ctrl_f(self) -> None:
+        """Context-aware Ctrl+F: search inside active Playbook or focus Script Search Box."""
+        if self._current_mode == MODE_PLAYBOOKS:
+            self._open_playbook_viewer_find()
+            return
+
+        if self._current_mode == MODE_SPLIT:
+            focus_widget = QApplication.focusWidget()
+            if focus_widget is not None and (
+                focus_widget is self.playbooks_workspace
+                or self.playbooks_workspace.isAncestorOf(focus_widget)
+            ):
+                self._open_playbook_viewer_find()
+                return
+            self._focus_search_input()
+            return
+
+        self.scripts_workspace._focus_search_input()
+
     def _focus_search_input(self) -> None:
         if self._current_mode != MODE_SCRIPTS:
             self.set_mode(MODE_SCRIPTS)
@@ -728,6 +907,11 @@ class UnifiedShellWindow(QMainWindow):
         if self._current_mode == MODE_SCRIPTS:
             self.set_mode(MODE_PLAYBOOKS)
         self.playbooks_workspace.open_edit_playbook_editor()
+
+    def _shortcut_import_drafts(self) -> None:
+        if self._current_mode == MODE_SCRIPTS:
+            self.set_mode(MODE_PLAYBOOKS)
+        self.playbooks_workspace.open_import_drafts_dialog()
 
     def _focus_unified_search(self) -> None:
         self.omnibox_input.setFocus()
@@ -877,8 +1061,235 @@ class UnifiedShellWindow(QMainWindow):
         self.scripts_workspace.sync_and_refresh()
         self.playbooks_workspace.start_reindex()
 
+    def copy_scrubbed_active_output(
+        self,
+        source_text: str | None = None,
+    ) -> PiiScrubResult | None:
+        """Scrub selection or active console/playbook output and copy without mutating widgets."""
+        if source_text is None:
+            raw_console = self.scripts_workspace.console_view.raw_console
+            sel = (
+                raw_console.textCursor().selectedText().replace("\u2029", "\n")
+                if raw_console.textCursor().hasSelection()
+                else ""
+            )
+            if sel.strip():
+                target_text = sel
+            elif self._current_mode == MODE_PLAYBOOKS:
+                pb_sel = self.ollama_controller.get_selected_text(SCOPE_PLAYBOOK_DOC)
+                target_text = pb_sel or self.ollama_controller.get_document_text(SCOPE_PLAYBOOK_DOC)
+            else:
+                target_text = raw_console.toPlainText()
+                if not target_text.strip():
+                    target_text = self.ollama_controller.get_document_text(SCOPE_PLAYBOOK_DOC)
+        else:
+            target_text = source_text
+
+        if not target_text or not target_text.strip():
+            self.status_bar.showMessage("No text available to scrub and copy.", 3000)
+            return None
+
+        result = scrub_plain_text(target_text)
+        clipboard = QApplication.clipboard()
+        if clipboard is not None:
+            clipboard.setText(result.text)
+        summary = format_scrub_summary(result.counts)
+        self.status_bar.showMessage(f"🛡️ Copied scrubbed text ({summary})", 4500)
+        return result
+
+    def open_entity_extractor(
+        self,
+        *,
+        initial_source: str | None = None,
+        exec_dialog: bool = True,
+    ) -> EntityExtractorDialog:
+        """Open the Smart Entity Extractor modal wired to active panes and script params."""
+        src = initial_source or (
+            "playbook" if self._current_mode == MODE_PLAYBOOKS else "raw_console"
+        )
+        dlg = EntityExtractorDialog(
+            get_raw_console_text=lambda: self.scripts_workspace.console_view.raw_console.toPlainText(),
+            get_playbook_text=lambda: self.ollama_controller.get_document_text(SCOPE_PLAYBOOK_DOC),
+            get_param_candidates=self.scripts_workspace.get_active_script_param_candidates,
+            apply_param_value=self.scripts_workspace.set_active_script_param_value,
+            event_bus=self.event_bus,
+            initial_source=src,
+            parent=self,
+        )
+        self.last_entity_dialog = dlg
+        if exec_dialog:
+            dlg.exec()
+        return dlg
+
+    def open_explain_bubble(
+        self,
+        req: ExplainRequest,
+        anchor_global_pos: QPoint,
+    ) -> int:
+        """Open the floating Explain Technically bubble anchored near the selection."""
+        return self.explain_bubble.show_for_request(
+            req,
+            anchor_global_pos,
+            bounds_widget=self,
+        )
+
+    def _on_search_guideit_requested(self, query: str) -> None:
+        """Route a highlighted Explain term into Playbooks search & Unified Omnibox."""
+        clean = query.strip()
+        if not clean:
+            return
+        self.playbooks_workspace.search_input.blockSignals(True)
+        self.playbooks_workspace.search_input.setText(clean)
+        self.playbooks_workspace.search_input.blockSignals(False)
+        self.playbooks_workspace.run_search_now()
+        self.run_unified_search(clean)
+        self.status_bar.showMessage(f"Searching GuideIT for: {clean}", 3000)
+
+    def open_active_split_diff(self, *, exec_dialog: bool = True):
+        """Open SplitDiffDialog for the active overridden playbook or script (Ctrl+Alt+Shift+D)."""
+        dlg = None
+        if self._current_mode == MODE_PLAYBOOKS:
+            dlg = self.playbooks_workspace.open_diff_vs_bundled(exec_dialog=exec_dialog)
+        elif self._current_mode == MODE_SCRIPTS:
+            dlg = self.scripts_workspace.open_diff_vs_bundled(exec_dialog=exec_dialog)
+        else:
+            focus_widget = QApplication.focusWidget()
+            if focus_widget is not None and (
+                focus_widget is self.scripts_workspace
+                or self.scripts_workspace.isAncestorOf(focus_widget)
+            ):
+                dlg = self.scripts_workspace.open_diff_vs_bundled(exec_dialog=exec_dialog)
+                if dlg is None:
+                    dlg = self.playbooks_workspace.open_diff_vs_bundled(exec_dialog=exec_dialog)
+            else:
+                dlg = self.playbooks_workspace.open_diff_vs_bundled(exec_dialog=exec_dialog)
+                if dlg is None:
+                    dlg = self.scripts_workspace.open_diff_vs_bundled(exec_dialog=exec_dialog)
+        if dlg is None:
+            self.status_bar.showMessage("No bundled override found for the active item", 3000)
+        return dlg
+
+    def _on_app_focus_changed(self, _old: QWidget | None, new: QWidget | None) -> None:
+        if not shiboken6.isValid(self) or new is None:
+            return
+        if new is self.playbooks_workspace.viewer or self.playbooks_workspace.viewer.isAncestorOf(new):
+            self._last_focused_pane = "playbook"
+        elif new is self.scripts_workspace.script_editor or self.scripts_workspace.script_editor.isAncestorOf(new):
+            self._last_focused_pane = "script_editor"
+        elif new is self.scripts_workspace.console_view.raw_console:
+            self._last_focused_pane = "raw_console"
+        elif new is self.scripts_workspace.console_view.code_preview:
+            self._last_focused_pane = "script_source"
+
+    def _active_pane_find_bars(self) -> list[PaneFindBar]:
+        return [
+            self.playbooks_workspace.viewer.find_bar,
+            self.scripts_workspace.console_view.raw_find_bar,
+            self.scripts_workspace.console_view.code_find_bar,
+            self.scripts_workspace.script_editor.find_bar,
+        ]
+
+    def open_active_pane_find(self) -> PaneFindBar | None:
+        """Open the in-pane Regex Find & Extract bar for the focused or active visible pane."""
+        focus_widget = QApplication.focusWidget()
+        console = self.scripts_workspace.console_view
+        pb_viewer = self.playbooks_workspace.viewer
+        sc_editor = self.scripts_workspace.script_editor
+
+        target_bar: PaneFindBar | None = None
+        prefill: str | None = None
+
+        def _is_in(container: QWidget | None) -> bool:
+            return (
+                container is not None
+                and focus_widget is not None
+                and (focus_widget is container or container.isAncestorOf(focus_widget))
+            )
+
+        if _is_in(sc_editor) and self.scripts_workspace.isVisible() and self.scripts_workspace.is_editing_script:
+            target_bar = sc_editor.find_bar
+            cur = sc_editor.code_edit.textCursor()
+            prefill = cur.selectedText() if cur.hasSelection() else None
+        elif _is_in(console.raw_console) and self.scripts_workspace.isVisible():
+            target_bar = console.raw_find_bar
+            cur = console.raw_console.textCursor()
+            prefill = cur.selectedText() if cur.hasSelection() else None
+        elif _is_in(console.code_preview) and self.scripts_workspace.isVisible():
+            target_bar = console.code_find_bar
+            cur = console.code_preview.textCursor()
+            prefill = cur.selectedText() if cur.hasSelection() else None
+        elif _is_in(pb_viewer) and self.playbooks_workspace.isVisible():
+            target_bar = pb_viewer.find_bar
+            sel = pb_viewer.get_selected_text_for_find()
+            prefill = sel or None
+        elif self._current_mode == MODE_PLAYBOOKS:
+            target_bar = pb_viewer.find_bar
+            sel = pb_viewer.get_selected_text_for_find()
+            prefill = sel or None
+        elif self._current_mode == MODE_SCRIPTS:
+            if self.scripts_workspace.is_editing_script:
+                target_bar = sc_editor.find_bar
+                cur = sc_editor.code_edit.textCursor()
+                prefill = cur.selectedText() if cur.hasSelection() else None
+            elif console.currentIndex() == 2:
+                target_bar = console.code_find_bar
+                cur = console.code_preview.textCursor()
+                prefill = cur.selectedText() if cur.hasSelection() else None
+            else:
+                if console.currentIndex() != 1:
+                    console.setCurrentIndex(1)
+                target_bar = console.raw_find_bar
+                cur = console.raw_console.textCursor()
+                prefill = cur.selectedText() if cur.hasSelection() else None
+        else:
+            # Split View: route to last-focused content pane
+            if self._last_focused_pane == "script_editor" and self.scripts_workspace.is_editing_script:
+                target_bar = sc_editor.find_bar
+                cur = sc_editor.code_edit.textCursor()
+                prefill = cur.selectedText() if cur.hasSelection() else None
+            elif self._last_focused_pane == "raw_console":
+                if console.currentIndex() != 1:
+                    console.setCurrentIndex(1)
+                target_bar = console.raw_find_bar
+                cur = console.raw_console.textCursor()
+                prefill = cur.selectedText() if cur.hasSelection() else None
+            elif self._last_focused_pane == "script_source":
+                if console.currentIndex() != 2:
+                    console.setCurrentIndex(2)
+                target_bar = console.code_find_bar
+                cur = console.code_preview.textCursor()
+                prefill = cur.selectedText() if cur.hasSelection() else None
+            else:
+                target_bar = pb_viewer.find_bar
+                sel = pb_viewer.get_selected_text_for_find()
+                prefill = sel or None
+
+        if target_bar is not None:
+            target_bar.open_bar(prefill=prefill)
+        return target_bar
+
+    def _close_visible_pane_find_bar(self) -> bool:
+        """Close the focused (or first visible) in-pane Find bar; return True if one closed."""
+        focus_widget = QApplication.focusWidget()
+        bars = self._active_pane_find_bars()
+        for bar in bars:
+            if bar.isVisible() and focus_widget is not None and (
+                focus_widget is bar or bar.isAncestorOf(focus_widget)
+            ):
+                bar.close_bar()
+                return True
+        for bar in bars:
+            if bar.isVisible():
+                bar.close_bar()
+                return True
+        return False
+
     def _handle_escape(self) -> None:
-        if self.scripts_workspace.runner.is_running:
+        if hasattr(self, "explain_bubble") and self.explain_bubble.isVisible():
+            self.explain_bubble.dismiss()
+        elif self._close_visible_pane_find_bar():
+            return
+        elif self.scripts_workspace.runner.is_running:
             self.scripts_workspace._handle_escape()
         elif self.omnibox_popup.isVisible():
             self.omnibox_popup.hide()
@@ -980,6 +1391,16 @@ class UnifiedShellWindow(QMainWindow):
         self.playbooks_workspace.navigate_to_playbook(playbook_id)
         self.set_mode(MODE_SPLIT if split_view else MODE_PLAYBOOKS)
 
+    def _on_draft_promoted(self, playbook_id: str, _promoted_path: str) -> None:
+        if self.playbooks_workspace.viewer.current_playbook_id != playbook_id:
+            self.playbooks_workspace.navigate_to_playbook(playbook_id)
+        if self._current_mode == MODE_SCRIPTS:
+            self.set_mode(MODE_PLAYBOOKS)
+        self.cross_link_service.invalidate_cache()
+        self.scripts_workspace.refresh_reverse_playbook_links()
+        self._sync_taxonomy_bridge(force=True)
+        self.status_bar.showMessage(f"📥 Promoted [{playbook_id}] to Playbook Library", 4500)
+
     def _shortcut_copy_linked_readonly_bundle(self) -> None:
         if self._current_mode not in (MODE_PLAYBOOKS, MODE_SPLIT):
             self.status_bar.showMessage(
@@ -1070,6 +1491,72 @@ class UnifiedShellWindow(QMainWindow):
         self.opacity_slider.setValue(100)
         self.status_bar.showMessage("Window opacity reset to 100%", 2000)
 
+    def is_always_on_top(self) -> bool:
+        """Return True when Qt.WindowType.WindowStaysOnTopHint is active on the shell window."""
+        return bool(self.windowFlags() & Qt.WindowType.WindowStaysOnTopHint)
+
+    def set_always_on_top(
+        self,
+        enabled: bool,
+        *,
+        persist: bool = True,
+        announce: bool = True,
+    ) -> bool:
+        """Toggle WindowStaysOnTopHint cleanly while preserving geometry, opacity, mode, and tray."""
+        flag = bool(enabled)
+        was_visible = self.isVisible()
+        was_maximized = self.isMaximized()
+        saved_geom = self.geometry()
+        saved_opacity = self.windowOpacity()
+        prev_win_id = int(self.winId()) if self.testAttribute(Qt.WidgetAttribute.WA_WState_Created) else 0
+
+        if self.is_always_on_top() != flag:
+            self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, flag)
+            if was_visible:
+                if was_maximized:
+                    self.showMaximized()
+                else:
+                    self.show()
+                    if saved_geom.isValid():
+                        self.setGeometry(saved_geom)
+                self.setWindowOpacity(saved_opacity)
+                self.raise_()
+                self.activateWindow()
+            try:
+                new_win_id = int(self.winId()) if was_visible else 0
+                if new_win_id and new_win_id != prev_win_id:
+                    self.hotkey_manager.unregister()
+                    self.hotkey_manager.register(new_win_id)
+            except Exception as exc:
+                logger.warning("Could not re-register Win+F8 hotkey after pin toggle: %s", exc)
+
+        self.pin_on_top_btn.blockSignals(True)
+        try:
+            self.pin_on_top_btn.setChecked(flag)
+            self.pin_on_top_btn.setProperty("pinned", flag)
+            self.pin_on_top_btn.setToolTip(
+                "Unpin Always-on-Top (Alt+T)" if flag else "Toggle Always-on-Top Pin (Alt+T)"
+            )
+            style = self.pin_on_top_btn.style()
+            if style is not None:
+                style.unpolish(self.pin_on_top_btn)
+                style.polish(self.pin_on_top_btn)
+        finally:
+            self.pin_on_top_btn.blockSignals(False)
+
+        if persist:
+            self.user_state_service.set_always_on_top(flag)
+        if announce:
+            self.status_bar.showMessage(
+                "📌 Window pinned Always on Top" if flag else "📌 Always-on-Top disabled",
+                2500,
+            )
+        return flag
+
+    def toggle_always_on_top(self) -> bool:
+        """Flip Always-on-Top pin state (Alt+T)."""
+        return self.set_always_on_top(not self.is_always_on_top())
+
     def _update_fx_mode_button(self) -> None:
         emoji, tooltip = FX_MODE_META.get(
             self.neon_clock.fx_mode,
@@ -1077,6 +1564,59 @@ class UnifiedShellWindow(QMainWindow):
         )
         self.fx_mode_btn.setText(emoji)
         self.fx_mode_btn.setToolTip(tooltip)
+
+    def _append_playbook_tts_menu_actions(
+        self,
+        menu: QMenu,
+        source_widget: QWidget | None,
+        selected_text: str,
+    ) -> None:
+        if not hasattr(self, "tts_controller"):
+            return
+        if menu.actions() and not menu.actions()[-1].isSeparator():
+            menu.addSeparator()
+        if selected_text and selected_text.strip():
+            sel_act = menu.addAction("🔊 Read Selected Text")
+            sel_act.setData("tts_read_selection")
+            sel_act.triggered.connect(
+                lambda _c=False, txt=selected_text, sw=source_widget: (
+                    self.tts_controller.read_selected_text(txt, source_widget=sw)
+                )
+            )
+        whole_act = menu.addAction("🔊 Read Whole Playbook")
+        whole_act.setData("tts_read_whole")
+        whole_act.triggered.connect(lambda _c=False: self.tts_controller.read_playbook(0))
+        if self.tts_controller.has_resume_position():
+            res_act = menu.addAction("▶ Resume Reading Playbook")
+            res_act.setData("tts_resume")
+            res_act.triggered.connect(lambda _c=False: self.tts_controller.resume_playbook())
+
+    def set_fx_glass_context_menu_enabled(self, enabled: bool) -> bool:
+        flag = bool(enabled)
+        set_glass_context_menu_enabled(flag)
+        self.user_state_service.set_fx_glass_context_menu_enabled(flag)
+        if hasattr(self, "action_fx_glass_menus"):
+            self.action_fx_glass_menus.blockSignals(True)
+            self.action_fx_glass_menus.setChecked(flag)
+            self.action_fx_glass_menus.blockSignals(False)
+        self.status_bar.showMessage(
+            f"Iridescent glass menus {'enabled' if flag else 'disabled'}", 2200
+        )
+        return flag
+
+    def set_fx_backdrop_ripple_enabled(self, enabled: bool) -> bool:
+        flag = bool(enabled)
+        if hasattr(self, "ripple_overlay"):
+            self.ripple_overlay.set_enabled(flag)
+        self.user_state_service.set_fx_backdrop_ripple_enabled(flag)
+        if hasattr(self, "action_fx_backdrop_ripples"):
+            self.action_fx_backdrop_ripples.blockSignals(True)
+            self.action_fx_backdrop_ripples.setChecked(flag)
+            self.action_fx_backdrop_ripples.blockSignals(False)
+        self.status_bar.showMessage(
+            f"Backdrop click ripples {'enabled' if flag else 'disabled'}", 2200
+        )
+        return flag
 
     def _on_cycle_fx_mode(self) -> None:
         new_mode = self.neon_clock.cycle_fx_mode()
@@ -1135,6 +1675,8 @@ class UnifiedShellWindow(QMainWindow):
             self.title_bar.set_maximized(self.isMaximized())
 
     def hideEvent(self, event) -> None:  # noqa: N802
+        if hasattr(self, "explain_bubble") and self.explain_bubble is not None:
+            self.explain_bubble.dismiss()
         self.neon_clock.set_paused(True)
         super().hideEvent(event)
 
@@ -1262,8 +1804,41 @@ class UnifiedShellWindow(QMainWindow):
         else:
             self.showMinimized()
 
+    def open_resources_dialog(self) -> ResourcesDialog:
+        """Open or focus the single-instance modeless Useful Tools window (Ctrl+T)."""
+        if self._resources_window is None or not shiboken6.isValid(self._resources_window):
+            win = ResourcesDialog(root_dir=self.playbooks_workspace.root_dir, parent=None)
+            win.setWindowIcon(self.app_icon)
+            win.status_message_requested.connect(self.status_bar.showMessage)
+            self._resources_window = win
+        else:
+            win = self._resources_window
+            win.refresh_from_store()
+
+        win.setWindowState(
+            (win.windowState() & ~Qt.WindowState.WindowMinimized)
+            | Qt.WindowState.WindowActive
+        )
+        win.show()
+        win.raise_()
+        win.activateWindow()
+        return win
+
+    def _close_resources_window(self) -> None:
+        """Cleanly close and discard the modeless Useful Tools window on app exit."""
+        win = self._resources_window
+        self._resources_window = None
+        if win is not None and shiboken6.isValid(win):
+            try:
+                win.close()
+                win.deleteLater()
+            except RuntimeError:
+                pass
+
     def shutdown_ollama(self) -> None:
         """Cancel pending local Ollama responses and wait cleanly for active worker threads."""
+        if hasattr(self, "explain_bubble") and self.explain_bubble is not None:
+            self.explain_bubble.shutdown()
         if hasattr(self, "ollama_controller") and self.ollama_controller is not None:
             self.ollama_controller.shutdown()
 
@@ -1278,11 +1853,23 @@ class UnifiedShellWindow(QMainWindow):
             app = QApplication.instance()
             if app is not None and hasattr(self, "_edge_resizer"):
                 app.removeEventFilter(self._edge_resizer)
+            if app is not None:
+                try:
+                    app.focusChanged.disconnect(self._on_app_focus_changed)
+                except (RuntimeError, TypeError):
+                    pass
+            if hasattr(self, "tts_controller"):
+                self.tts_controller.shutdown()
+            if hasattr(self, "ripple_overlay"):
+                self.ripple_overlay.cleanup()
             self.shutdown_ollama()
+            self._close_resources_window()
             self.playbooks_workspace.shutdown_workers()
             self.hotkey_manager.unregister()
             event.accept()
         else:
+            if hasattr(self, "explain_bubble") and self.explain_bubble is not None:
+                self.explain_bubble.dismiss()
             event.ignore()
             self.hide()
             try:
@@ -1303,7 +1890,17 @@ class UnifiedShellWindow(QMainWindow):
         app = QApplication.instance()
         if app is not None and hasattr(self, "_edge_resizer"):
             app.removeEventFilter(self._edge_resizer)
+        if app is not None:
+            try:
+                app.focusChanged.disconnect(self._on_app_focus_changed)
+            except (RuntimeError, TypeError):
+                pass
+        if hasattr(self, "tts_controller"):
+            self.tts_controller.shutdown()
+        if hasattr(self, "ripple_overlay"):
+            self.ripple_overlay.cleanup()
         self.shutdown_ollama()
+        self._close_resources_window()
         self.playbooks_workspace.shutdown_workers()
         self.hotkey_manager.unregister()
         if hasattr(self, "tray_icon"):

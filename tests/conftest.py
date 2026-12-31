@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Callable
 
 import pytest
+from PySide6.QtCore import QCoreApplication, QEvent
 from PySide6.QtWidgets import QApplication
 
 SRC_DIR = Path(__file__).resolve().parent.parent / "src"
@@ -53,12 +54,26 @@ def close_shell_window(window: UnifiedShellWindow) -> None:
         return
     try:
         window._force_quit = True
+        if hasattr(window, "tts_controller") and window.tts_controller is not None:
+            window.tts_controller.shutdown()
+        if hasattr(window, "ripple_overlay") and window.ripple_overlay is not None:
+            window.ripple_overlay.cleanup()
         if hasattr(window, "shutdown_ollama"):
             window.shutdown_ollama()
+        if hasattr(window, "_close_resources_window"):
+            window._close_resources_window()
         if hasattr(window, "playbooks_workspace") and hasattr(
             window.playbooks_workspace, "shutdown_workers"
         ):
             window.playbooks_workspace.shutdown_workers()
+        if hasattr(window, "scripts_workspace") and hasattr(
+            window.scripts_workspace, "watcher"
+        ):
+            sw = window.scripts_workspace.watcher
+            sw.blockSignals(True)
+            sw_dirs = sw.directories()
+            if sw_dirs:
+                sw.removePaths(sw_dirs)
         if hasattr(window, "hotkey_manager") and window.hotkey_manager is not None:
             window.hotkey_manager.unregister()
         if hasattr(window, "tray_icon") and window.tray_icon is not None:
@@ -76,7 +91,21 @@ def close_shell_window(window: UnifiedShellWindow) -> None:
     finally:
         app = QApplication.instance()
         if app is not None:
+            QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
             app.processEvents()
+
+
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    """Skip @pytest.mark.live_ollama tests unless explicitly selected via -m live_ollama."""
+    markexpr = (config.getoption("-m") or "").strip()
+    if "live_ollama" in markexpr:
+        return
+    skip_marker = pytest.mark.skip(
+        reason="live_ollama test skipped by default (run with -m live_ollama)"
+    )
+    for item in items:
+        if "live_ollama" in item.keywords:
+            item.add_marker(skip_marker)
 
 
 @pytest.fixture(scope="session")
@@ -90,6 +119,19 @@ def qapp() -> QApplication:
     app.setQuitOnLastWindowClosed(False)
     app.setStyleSheet(DARK_THEME_QSS)
     return app
+
+
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    """Skip @pytest.mark.live_ollama tests unless explicitly selected via -m live_ollama."""
+    markexpr = (config.getoption("-m") or "").strip()
+    if "live_ollama" in markexpr:
+        return
+    skip_marker = pytest.mark.skip(
+        reason="live_ollama test skipped by default (run with -m live_ollama)"
+    )
+    for item in items:
+        if "live_ollama" in item.keywords:
+            item.add_marker(skip_marker)
 
 
 @pytest.fixture(scope="session")
@@ -122,6 +164,8 @@ def shell_window_factory(
         user_state_service: UserStateService | None = None,
         user_scripts_dir: Path | None = None,
         ollama_client: object | None = None,
+        explain_client: object | None = None,
+        tts_backend: object | None = None,
     ) -> UnifiedShellWindow:
         nonlocal counter
         counter += 1
@@ -150,6 +194,8 @@ def shell_window_factory(
             playbooks_root_dir=playbooks_root_dir,
             guideit_db_path=guideit_db if guideit_db is not None else guideit_db_path,
             ollama_client=ollama_client,
+            explain_client=explain_client,
+            tts_backend=tts_backend,
             initial_mode=initial_mode,
             initial_domain=initial_domain,
             initial_search=initial_search,

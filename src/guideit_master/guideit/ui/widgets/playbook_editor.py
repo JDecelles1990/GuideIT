@@ -63,6 +63,7 @@ from guideit_master.models.playbook_editor_schemas import (
     ScriptLinkSuggestion,
     SuggestMetadataAndLinksResponse,
 )
+from guideit_master.core.spellcheck_engine import SpellCheckMode, get_custom_dictionary_path
 from guideit_master.paths import get_bundle_dir, get_playbooks_dir, is_frozen
 from guideit_master.services.catalog_context_builder import CatalogContextBuilder
 from guideit_master.services.cross_link_service import CrossLinkService, LinkedScriptSummary
@@ -74,6 +75,7 @@ from guideit_master.services.skill_document_service import (
     SKILL_PLAYBOOK_FORM,
     SkillDocumentService,
 )
+from guideit_master.services.user_state_service import UserStateService
 from guideit_master.ui.flow_layout import FlowLayout
 from guideit_master.ui.neon_fx import (
     PLAYBOOKS_PALETTE,
@@ -84,6 +86,12 @@ from guideit_master.ui.neon_fx import (
 )
 from guideit_master.ui.playbook_ollama_worker import OllamaWorkerManager
 from guideit_master.ui.skill_editor_dialog import SkillActionBar
+from guideit_master.ui.widgets.pane_power_tools import (
+    LineNumberGutter,
+    PaneHighlightController,
+    attach_line_number_gutter,
+)
+from guideit_master.ui.widgets.synonyms_popup import EditorLanguageToolsController
 
 _CLIENT_SNIPPETS_HEADING = "Client Update Snippets (EN / FR)"
 _DEFAULT_OS_OPTIONS = ["windows", "macos", "linux", "ios", "android", "cross_platform"]
@@ -298,6 +306,7 @@ class PlaybookEditorForm(NeonPanelFrame):
         root_dir: Path | None = None,
         db_path: Path | None = None,
         user_playbooks_dir: Path | None = None,
+        user_state_service: UserStateService | None = None,
         cross_link_service: CrossLinkService | None = None,
         ollama_service: PlaybookOllamaService | None = None,
         ollama_worker: OllamaWorkerManager | None = None,
@@ -315,6 +324,7 @@ class PlaybookEditorForm(NeonPanelFrame):
         self.user_playbooks_dir = (
             user_playbooks_dir.resolve() if user_playbooks_dir is not None else None
         )
+        self._user_state_service = user_state_service
         self.cross_link_service = cross_link_service
 
         if skill_service is not None:
@@ -379,6 +389,8 @@ class PlaybookEditorForm(NeonPanelFrame):
         self._os_checkboxes: dict[str, QCheckBox] = {}
         self._env_checkboxes: dict[str, QCheckBox] = {}
         self.section_edits: dict[str, _SectionTextEdit] = {}
+        self.section_gutters: dict[str, LineNumberGutter] = {}
+        self.section_highlighters: dict[str, PaneHighlightController] = {}
         self.section_ai_slots: dict[str, QHBoxLayout] = {}
         self.section_enhance_buttons: dict[str, QPushButton] = {}
         self._focused_section: str = REQUIRED_SECTIONS[0]
@@ -404,6 +416,7 @@ class PlaybookEditorForm(NeonPanelFrame):
         self._validation_timer.timeout.connect(self.run_validation_now)
 
         self._build_ui()
+        self._attach_language_tools()
         self._connect_ollama_worker()
         self._setup_shortcuts()
         self.refresh_picker_sources()
@@ -419,6 +432,15 @@ class PlaybookEditorForm(NeonPanelFrame):
     @property
     def is_dirty(self) -> bool:
         return self._dirty
+
+    def explainable_text_widgets(self) -> list[QPlainTextEdit]:
+        """Return editable Markdown/prose text widgets eligible for ✨ Explain Technically."""
+        widgets: list[QPlainTextEdit] = list(self.section_edits.values())
+        for name in ("client_en_edit", "client_fr_edit", "extra_md_edit"):
+            w = getattr(self, name, None)
+            if isinstance(w, QPlainTextEdit):
+                widgets.append(w)
+        return widgets
 
     @property
     def last_issues(self) -> list[ValidationIssue]:
@@ -486,6 +508,34 @@ class PlaybookEditorForm(NeonPanelFrame):
                 self._env_options = list(env_enum)
         except Exception:
             self._domain_specs = {}
+
+    def _attach_language_tools(self) -> None:
+        dict_dir = self.user_playbooks_dir.parent if self.user_playbooks_dir is not None else None
+        dict_path = get_custom_dictionary_path(dict_dir) if dict_dir is not None else None
+        self.language_tools = EditorLanguageToolsController(
+            enabled=self.spell_toggle_btn.isChecked(),
+            mode=str(self.spell_mode_combo.currentData() or "bilingual"),  # type: ignore[arg-type]
+            dictionary_path=dict_path,
+            parent=self,
+        )
+        for heading, edit in self.section_edits.items():
+            hl = self.section_highlighters.get(heading)
+            if hl is not None:
+                self.language_tools.attach_editor(edit, hl)
+        self.language_tools.attach_editor(self.client_en_edit, self.client_en_highlighter)
+        self.language_tools.attach_editor(self.client_fr_edit, self.client_fr_highlighter)
+        self.language_tools.attach_editor(self.extra_md_edit, self.extra_md_highlighter)
+
+    def _on_spell_toggled(self, checked: bool) -> None:
+        self.language_tools.set_enabled(bool(checked))
+        if self._user_state_service is not None:
+            self._user_state_service.set_spellcheck_enabled(bool(checked))
+
+    def _on_spell_mode_changed(self, _index: int) -> None:
+        mode = str(self.spell_mode_combo.currentData() or "bilingual")
+        self.language_tools.set_mode(mode)  # type: ignore[arg-type]
+        if self._user_state_service is not None:
+            self._user_state_service.set_spellcheck_mode(mode)
 
     def _setup_shortcuts(self) -> None:
         # Editor-scoped Ctrl+Shift+S so global Ctrl+S (Save Report) remains untouched.
@@ -643,6 +693,37 @@ class PlaybookEditorForm(NeonPanelFrame):
         self.preview_btn.setToolTip("Toggle live rendered Markdown preview")
         self.preview_btn.toggled.connect(self._on_preview_toggled)
         layout.addWidget(self.preview_btn)
+
+        initial_spell_on = (
+            self._user_state_service.get_spellcheck_enabled()
+            if self._user_state_service is not None
+            else True
+        )
+        initial_spell_mode: SpellCheckMode = (
+            self._user_state_service.get_spellcheck_mode()  # type: ignore[assignment]
+            if self._user_state_service is not None
+            else "bilingual"
+        )
+        self.spell_toggle_btn = QPushButton("🔤 Spell", bar)
+        self.spell_toggle_btn.setCheckable(True)
+        self.spell_toggle_btn.setChecked(initial_spell_on)
+        self.spell_toggle_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.spell_toggle_btn.setToolTip(
+            "Toggle live IT-safe bilingual EN/FR spell-check underlines (never modifies text)"
+        )
+        self.spell_toggle_btn.toggled.connect(self._on_spell_toggled)
+        layout.addWidget(self.spell_toggle_btn)
+
+        self.spell_mode_combo = QComboBox(bar)
+        self.spell_mode_combo.addItem("EN+FR", "bilingual")
+        self.spell_mode_combo.addItem("EN", "en")
+        self.spell_mode_combo.addItem("FR", "fr")
+        s_idx = self.spell_mode_combo.findData(initial_spell_mode)
+        self.spell_mode_combo.setCurrentIndex(s_idx if s_idx >= 0 else 0)
+        self.spell_mode_combo.setFixedWidth(72)
+        self.spell_mode_combo.setToolTip("Spell-check & Synonyms preferred language (Shift+F7)")
+        self.spell_mode_combo.currentIndexChanged.connect(self._on_spell_mode_changed)
+        layout.addWidget(self.spell_mode_combo)
 
         self.revert_btn = QPushButton("↩ Revert to Bundled", bar)
         self.revert_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -976,6 +1057,8 @@ class PlaybookEditorForm(NeonPanelFrame):
             edit.textChanged.connect(self._on_field_edited)
             edit.focused.connect(self._on_section_focused)
             self.section_edits[heading] = edit
+            self.section_gutters[heading] = attach_line_number_gutter(edit)
+            self.section_highlighters[heading] = PaneHighlightController(edit, parent=edit)
             card_layout.addWidget(edit)
             layout.addWidget(card)
 
@@ -1010,6 +1093,9 @@ class PlaybookEditorForm(NeonPanelFrame):
         self.client_en_edit.setMinimumHeight(76)
         self.client_en_edit.textChanged.connect(self._on_field_edited)
         self.client_en_edit.focused.connect(self._on_section_focused)
+        self.client_en_highlighter = PaneHighlightController(
+            self.client_en_edit, parent=self.client_en_edit
+        )
         en_col.addWidget(en_lbl)
         en_col.addWidget(self.client_en_edit)
 
@@ -1021,6 +1107,9 @@ class PlaybookEditorForm(NeonPanelFrame):
         self.client_fr_edit.setMinimumHeight(76)
         self.client_fr_edit.textChanged.connect(self._on_field_edited)
         self.client_fr_edit.focused.connect(self._on_section_focused)
+        self.client_fr_highlighter = PaneHighlightController(
+            self.client_fr_edit, parent=self.client_fr_edit
+        )
         fr_col.addWidget(fr_lbl)
         fr_col.addWidget(self.client_fr_edit)
 
@@ -1049,6 +1138,8 @@ class PlaybookEditorForm(NeonPanelFrame):
         self.extra_md_edit.setMinimumHeight(90)
         self.extra_md_edit.textChanged.connect(self._on_field_edited)
         self.extra_md_edit.focused.connect(self.focused_section_changed.emit)
+        self.extra_md_gutter = attach_line_number_gutter(self.extra_md_edit)
+        self.extra_md_highlighter = PaneHighlightController(self.extra_md_edit, parent=self.extra_md_edit)
         self.extra_md_edit.setVisible(False)
         layout.addWidget(self.extra_md_edit)
         return card

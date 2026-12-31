@@ -987,4 +987,132 @@ QLabel#aiPiiBanner {
     font-size: 11.5px;
     font-weight: 700;
 }
+
+/* Import Drafts Inbox Button & Frosted Dialog */
+QPushButton#importDraftsButton[has_drafts="false"] {
+    background-color: rgba(30, 41, 59, 0.55);
+    color: #94A3B8;
+    border: 1px solid rgba(148, 163, 184, 0.24);
+    border-radius: 6px;
+    padding: 5px 10px;
+    font-size: 12px;
+    font-weight: 600;
+}
+QPushButton#importDraftsButton[has_drafts="true"] {
+    background-color: rgba(8, 51, 68, 0.85);
+    color: #67E8F9;
+    border: 1px solid #22D3EE;
+    border-radius: 6px;
+    padding: 5px 10px;
+    font-size: 12px;
+    font-weight: 700;
+}
+QPushButton#importDraftsButton:hover {
+    border-color: #67E8F9;
+    color: #FFFFFF;
+}
+QFrame#draftPaneCard {
+    background-color: rgba(15, 23, 42, 0.68);
+    border: 1px solid rgba(148, 163, 184, 0.22);
+    border-radius: 8px;
+}
+QFrame#draftValidationBanner[status="ok"] {
+    background-color: rgba(6, 78, 59, 0.58);
+    border: 1px solid #10B981;
+    border-radius: 6px;
+}
+QFrame#draftValidationBanner[status="warn"] {
+    background-color: rgba(120, 53, 15, 0.58);
+    border: 1px solid #F59E0B;
+    border-radius: 6px;
+}
+QFrame#draftValidationBanner[status="err"] {
+    background-color: rgba(127, 29, 29, 0.62);
+    border: 1px solid #EF4444;
+    border-radius: 6px;
+}
+
+/* Pass 1: Always-on-Top Pin Button (Alt+T) */
+QPushButton#AlwaysOnTopButton {
+    background-color: rgba(30, 41, 59, 0.62);
+    border: 1px solid rgba(148, 163, 184, 0.25);
+    border-radius: 6px;
+    padding: 0px;
+    font-size: 13px;
+    color: #94a3b8;
+}
+QPushButton#AlwaysOnTopButton:hover {
+    background-color: rgba(14, 116, 144, 0.35);
+    border-color: #00f0ff;
+    color: #e0f2fe;
+}
+QPushButton#AlwaysOnTopButton:checked,
+QPushButton#AlwaysOnTopButton[pinned="true"] {
+    background-color: rgba(8, 51, 68, 0.90);
+    border: 1px solid #00f0ff;
+    color: #00f0ff;
+}
+
+/* Pass 1: In-Pane Regex Find & Extract Bar (Ctrl+Shift+F) */
+QFrame#PaneFindBar {
+    background-color: rgba(7, 13, 27, 0.92);
+    border: 1px solid rgba(0, 240, 255, 0.38);
+    border-radius: 7px;
+}
+QLineEdit#PaneFindInput {
+    background-color: rgba(15, 23, 42, 0.90);
+    border: 1px solid rgba(148, 163, 184, 0.28);
+    border-radius: 5px;
+    padding: 4px 8px;
+    font-size: 12px;
+    font-family: "Cascadia Mono", "Consolas", monospace;
+    color: #f8fafc;
+}
+QLineEdit#PaneFindInput:focus {
+    border: 1px solid #00f0ff;
+}
+QLabel#PaneFindCount {
+    background-color: rgba(30, 41, 59, 0.72);
+    color: #94a3b8;
+    border: 1px solid rgba(148, 163, 184, 0.24);
+    border-radius: 5px;
+    padding: 2px 6px;
+    font-size: 11px;
+    font-family: "Cascadia Mono", "Consolas", monospace;
+    font-weight: 600;
+}
+QLabel#PaneFindCount[status="ok"] {
+    background-color: rgba(8, 51, 68, 0.85);
+    color: #67e8f9;
+    border-color: rgba(0, 240, 255, 0.55);
+}
+QLabel#PaneFindCount[status="error"] {
+    background-color: rgba(127, 29, 29, 0.85);
+    color: #fca5a5;
+    border-color: #f87171;
+}
+QPushButton#PaneFindToggle,
+QPushButton#PaneFindNavBtn,
+QPushButton#PaneFindCloseBtn,
+QPushButton#PaneFindExtractBtn {
+    background-color: rgba(30, 41, 59, 0.75);
+    color: #cbd5e1;
+    border: 1px solid rgba(148, 163, 184, 0.25);
+    border-radius: 5px;
+    padding: 3px 6px;
+    font-size: 11px;
+    font-weight: 600;
+}
+QPushButton#PaneFindToggle:hover,
+QPushButton#PaneFindNavBtn:hover,
+QPushButton#PaneFindCloseBtn:hover,
+QPushButton#PaneFindExtractBtn:hover {
+    border-color: #00f0ff;
+    color: #ffffff;
+}
+QPushButton#PaneFindToggle:checked {
+    background-color: rgba(8, 51, 68, 0.92);
+    border: 1px solid #00f0ff;
+    color: #00f0ff;
+}
 """

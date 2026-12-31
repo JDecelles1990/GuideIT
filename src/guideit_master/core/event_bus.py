@@ -18,6 +18,8 @@ class AppEventBus(QObject):
     select_scripts_batch_requested = Signal(list)       # (relative_paths,)
     run_script_requested = Signal(str, dict)         # (relative_path, param_overrides)
     open_playbook_requested = Signal(str, bool)      # (playbook_id, split_view)
+    search_guideit_requested = Signal(str)           # (query_text,)
+    draft_promoted = Signal(str, str)                # (playbook_id, promoted_file_path)
     catalog_synced = Signal()
     playbooks_reindexed = Signal()
     user_state_changed = Signal()

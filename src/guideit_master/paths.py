@@ -191,7 +191,20 @@ def get_user_state_path(data_dir: Path | None = None) -> Path:
     return ((data_dir or get_user_data_dir()) / "user_state.json").resolve()
 
 
+def get_user_resources_path(data_dir: Path | None = None) -> Path:
+    """Return the writable JSON path storing custom Useful Tools, pins, notes, and view prefs."""
+    return ((data_dir or get_user_data_dir()) / "user_resources.json").resolve()
+
+
 def get_taxonomy_bridge_path(data_dir: Path | None = None) -> Path:
     """Return the writable bridge path for the exported guideit.taxonomy.v1 JSON."""
     bridge_dir = ((data_dir or get_user_data_dir()) / "bridge").resolve()
     return (bridge_dir / "taxonomy_export.json").resolve()
+
+
+def get_draft_inbox_dir(data_dir: Path | None = None, *, create: bool = False) -> Path:
+    """Return the writable bridge/drafts directory for pending external playbook drafts."""
+    drafts_dir = ((data_dir or get_user_data_dir()) / "bridge" / "drafts").resolve()
+    if create:
+        drafts_dir.mkdir(parents=True, exist_ok=True)
+    return drafts_dir

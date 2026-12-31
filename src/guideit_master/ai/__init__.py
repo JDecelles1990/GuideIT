@@ -1,0 +1,43 @@
+"""Local Ollama technical explanation helpers for GuideIT Master."""
+
+from guideit_master.ai.ollama_explain_spec import (
+    EXPLAIN_SYSTEM_PROMPT,
+    LANGUAGE_LABELS,
+    MIN_EXPLAIN_SELECTION_CHARS,
+    OLLAMA_CONNECT_TIMEOUT_S,
+    OLLAMA_EXPLAIN_MODEL,
+    OLLAMA_EXPLAIN_NUM_PREDICT,
+    OLLAMA_EXPLAIN_TEMPERATURE,
+    OLLAMA_FIXED_NUM_CTX,
+    OLLAMA_HOST_DEFAULT,
+    OLLAMA_READ_TIMEOUT_S,
+    SOURCE_PANE_LABELS,
+    ExplainLanguage,
+    ExplainRequest,
+    ExplainSourcePane,
+    build_bounded_context,
+    build_explain_user_prompt,
+    compute_clamped_bubble_pos,
+    normalize_qt_text,
+)
+
+__all__ = [
+    "EXPLAIN_SYSTEM_PROMPT",
+    "LANGUAGE_LABELS",
+    "MIN_EXPLAIN_SELECTION_CHARS",
+    "OLLAMA_CONNECT_TIMEOUT_S",
+    "OLLAMA_EXPLAIN_MODEL",
+    "OLLAMA_EXPLAIN_NUM_PREDICT",
+    "OLLAMA_EXPLAIN_TEMPERATURE",
+    "OLLAMA_FIXED_NUM_CTX",
+    "OLLAMA_HOST_DEFAULT",
+    "OLLAMA_READ_TIMEOUT_S",
+    "SOURCE_PANE_LABELS",
+    "ExplainLanguage",
+    "ExplainRequest",
+    "ExplainSourcePane",
+    "build_bounded_context",
+    "build_explain_user_prompt",
+    "compute_clamped_bubble_pos",
+    "normalize_qt_text",
+]

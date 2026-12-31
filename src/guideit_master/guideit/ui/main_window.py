@@ -24,6 +24,13 @@ from PySide6.QtWidgets import (
 )
 
 from guideit_master.core.event_bus import AppEventBus
+from guideit_master.core.split_diff_engine import resolve_override_baseline_pair
+from guideit_master.guideit.draft_bridge import (
+    ImportedDraftItem,
+    discard_draft,
+    resolve_draft_inbox_dirs,
+    scan_playbook_drafts,
+)
 from guideit_master.guideit.indexer import (
     remove_or_restore_playbook_in_index,
     upsert_playbook_in_index,
@@ -61,15 +68,19 @@ from guideit_master.guideit.validator import validate_repository
 from guideit_master.models.playbook_editor_schemas import PlaybookDraft
 from guideit_master.paths import (
     get_bundle_dir,
+    get_draft_inbox_dir,
     get_guideit_db_path,
     get_playbooks_dir,
     get_taxonomy_dir,
+    get_user_custom_scripts_dir,
     get_user_playbooks_dir,
     is_frozen,
 )
 from guideit_master.services.cross_link_service import CrossLinkService, LinkedScriptSummary
 from guideit_master.services.playbook_ollama_service import PlaybookOllamaService
 from guideit_master.services.user_state_service import UserStateService
+from guideit_master.ui.dialogs.import_drafts_dialog import ImportPlaybookDraftsDialog
+from guideit_master.ui.dialogs.split_diff_dialog import SplitDiffDialog
 from guideit_master.ui.neon_fx import NeonAnimatedScrollBar, NeonFxClock
 
 
@@ -179,6 +190,11 @@ class PlaybooksWorkspaceWidget(QWidget):
         self._favorites_strip_collapsed = False
         self._suppress_dirty_guard = False
         self._last_selected_id: str | None = None
+        self._pending_import_draft_path: Path | None = None
+        self._pending_drafts: list[ImportedDraftItem] = []
+        self._active_import_dialog: ImportPlaybookDraftsDialog | None = None
+        self._resources_window: ResourcesDialog | None = None
+        self.last_diff_dialog: SplitDiffDialog | None = None
         self.favorite_playbook_buttons: dict[str, QPushButton] = {}
         self.recent_playbook_buttons: dict[str, QPushButton] = {}
 
@@ -192,6 +208,7 @@ class PlaybooksWorkspaceWidget(QWidget):
         self._load_domain_labels()
         self._build_ui()
         self._init_watcher()
+        self._init_draft_inbox_watcher()
         if not self._embedded_in_shell:
             self._setup_shortcuts()
 
@@ -202,6 +219,7 @@ class PlaybooksWorkspaceWidget(QWidget):
         self.run_search()
         self._update_index_status()
         self.refresh_favorites_and_recents_strip()
+        self.refresh_draft_inbox()
 
     @property
     def is_compact_mode(self) -> bool:
@@ -303,6 +321,16 @@ class PlaybooksWorkspaceWidget(QWidget):
         self.edit_playbook_btn.setEnabled(False)
         self.edit_playbook_btn.clicked.connect(lambda: self.open_edit_playbook_editor())
         top_layout.addWidget(self.edit_playbook_btn)
+
+        self.import_drafts_btn = QPushButton("📥 Drafts (0)", self.top_bar)
+        self.import_drafts_btn.setObjectName("importDraftsButton")
+        self.import_drafts_btn.setProperty("has_drafts", "false")
+        self.import_drafts_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.import_drafts_btn.setToolTip(
+            "Review & import pending playbook drafts from bridge/drafts/ (Ctrl+Shift+I)"
+        )
+        self.import_drafts_btn.clicked.connect(lambda: self.open_import_drafts_dialog())
+        top_layout.addWidget(self.import_drafts_btn)
 
         self.tools_button = QPushButton("Useful Tools (Ctrl+T)", self.top_bar)
         self.tools_button.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -407,6 +435,7 @@ class PlaybooksWorkspaceWidget(QWidget):
             root_dir=self.root_dir,
             db_path=self.db_path,
             user_playbooks_dir=self.user_playbooks_dir,
+            user_state_service=self.user_state_service,
             cross_link_service=self.cross_link_service,
             ollama_service=self._playbook_ollama_service,
             neon_clock=self._neon_clock,
@@ -457,6 +486,7 @@ class PlaybooksWorkspaceWidget(QWidget):
         self.viewer.select_scripts_batch_requested.connect(self._on_viewer_select_scripts_batch)
         self.viewer.run_script_requested.connect(self._on_viewer_run_script)
         self.viewer.pin_toggled.connect(self.toggle_playbook_favorite)
+        self.viewer.diff_vs_bundled_requested.connect(self.open_diff_vs_bundled)
 
     def _init_watcher(self) -> None:
         """Set up debounced recursive live watcher on playbooks/ and taxonomy/."""
@@ -506,6 +536,147 @@ class PlaybooksWorkspaceWidget(QWidget):
             return
         self.start_reindex(auto_triggered=True)
 
+    def _init_draft_inbox_watcher(self) -> None:
+        """Watch writable bridge/drafts/ inbox directories with a 300ms debounce."""
+        try:
+            get_draft_inbox_dir(create=True)
+        except OSError:
+            pass
+        self.draft_watcher = QFileSystemWatcher(self)
+        self._draft_debounce_timer = QTimer(self)
+        self._draft_debounce_timer.setSingleShot(True)
+        self._draft_debounce_timer.setInterval(300)
+        self._draft_debounce_timer.timeout.connect(self.refresh_draft_inbox)
+        self.draft_watcher.directoryChanged.connect(self._on_draft_inbox_fs_changed)
+        self.draft_watcher.fileChanged.connect(self._on_draft_inbox_fs_changed)
+        self._refresh_draft_watched_dirs()
+
+    def _refresh_draft_watched_dirs(self) -> list[str]:
+        desired: set[str] = set()
+        for inbox in resolve_draft_inbox_dirs():
+            if inbox.is_dir():
+                desired.add(str(inbox.resolve()))
+        existing = set(self.draft_watcher.directories())
+        to_add = sorted(desired - existing)
+        if to_add:
+            self.draft_watcher.addPaths(to_add)
+        return sorted(self.draft_watcher.directories())
+
+    def _on_draft_inbox_fs_changed(self, _path: str) -> None:
+        self._refresh_draft_watched_dirs()
+        self._draft_debounce_timer.start()
+
+    def refresh_draft_inbox(self) -> list[ImportedDraftItem]:
+        """Rescan bridge/drafts/ inbox and update the live Import Drafts badge."""
+        if hasattr(self, "draft_watcher"):
+            self._refresh_draft_watched_dirs()
+        try:
+            user_scripts = get_user_custom_scripts_dir(data_dir=self.db_path.parent)
+        except OSError:
+            user_scripts = None
+        drafts = scan_playbook_drafts(
+            root_dir=self.root_dir,
+            user_scripts_dir=user_scripts,
+        )
+        self._pending_drafts = drafts
+        count = len(drafts)
+        if count > 0:
+            self.import_drafts_btn.setText(f"📥 Import Drafts ({count})")
+            self.import_drafts_btn.setProperty("has_drafts", "true")
+            valid_count = sum(1 for d in drafts if d.is_valid)
+            self.import_drafts_btn.setToolTip(
+                f"{count} pending playbook draft(s) ({valid_count} ready to promote) "
+                "in bridge/drafts/ (Ctrl+Shift+I)"
+            )
+        else:
+            self.import_drafts_btn.setText("📥 Drafts (0)")
+            self.import_drafts_btn.setProperty("has_drafts", "false")
+            self.import_drafts_btn.setToolTip(
+                "Review & import pending playbook drafts from bridge/drafts/ (Ctrl+Shift+I)"
+            )
+        self.import_drafts_btn.style().unpolish(self.import_drafts_btn)
+        self.import_drafts_btn.style().polish(self.import_drafts_btn)
+        return drafts
+
+    def open_import_drafts_dialog(
+        self,
+        *,
+        exec_dialog: bool = True,
+    ) -> ImportPlaybookDraftsDialog:
+        """Open the 2-pane ImportPlaybookDraftsDialog wired to live promotion and editor hand-off."""
+        self.refresh_draft_inbox()
+        try:
+            user_scripts = get_user_custom_scripts_dir(data_dir=self.db_path.parent)
+        except OSError:
+            user_scripts = None
+        dlg = ImportPlaybookDraftsDialog(
+            root_dir=self.root_dir,
+            user_playbooks_dir=self.user_playbooks_dir,
+            user_scripts_dir=user_scripts,
+            event_bus=self.event_bus,
+            user_state_service=self.user_state_service,
+            parent=self,
+        )
+        dlg.draft_promoted.connect(self._on_draft_promoted)
+        dlg.open_in_editor_requested.connect(self.open_imported_draft_in_editor)
+        dlg.drafts_changed.connect(self.refresh_draft_inbox)
+        self._active_import_dialog = dlg
+        if exec_dialog:
+            dlg.exec()
+            self.refresh_draft_inbox()
+        return dlg
+
+    def _on_draft_promoted(self, playbook_id: str, promoted_path_str: str) -> None:
+        promoted_path = Path(promoted_path_str).resolve()
+        rel_path = f"{promoted_path.parent.name}/{promoted_path.name}"
+        try:
+            in_user = promoted_path.is_relative_to(self.user_playbooks_dir.resolve())
+        except ValueError:
+            in_user = False
+        source = "user" if in_user else "bundled"
+        is_override = source == "user" and (get_playbooks_dir(self.root_dir) / rel_path).is_file()
+
+        try:
+            pb = upsert_playbook_in_index(
+                self.db_path,
+                promoted_path,
+                rel_path=rel_path,
+                source=source,
+                is_override=is_override,
+                root_dir=self.root_dir,
+                user_playbooks_dir=self.user_playbooks_dir,
+                refresh_taxonomy_bridge=True,
+            )
+            focus_id = pb.id
+        except Exception as exc:
+            self._emit_status(f"Promoted {promoted_path.name}, but index refresh failed: {exc}", 5000)
+            focus_id = playbook_id
+
+        self._refresh_after_playbook_mutation(focus_id)
+        self.refresh_draft_inbox()
+        if self.event_bus is not None:
+            self.event_bus.draft_promoted.emit(focus_id, str(promoted_path))
+        self._emit_status(f"✅ Promoted [{focus_id}] into playbook library", 4500)
+
+    def open_imported_draft_in_editor(
+        self,
+        prepared_markdown: str,
+        domain_id: str,
+        draft_path_str: str = "",
+    ) -> bool:
+        """Load an imported draft into PlaybookEditorForm for structured editing or AI polish."""
+        if not self.open_new_playbook_editor(domain=domain_id):
+            return False
+        ok = self.editor.apply_pasted_markdown(prepared_markdown, confirm_if_dirty=False)
+        if not ok:
+            return False
+        self._pending_import_draft_path = Path(draft_path_str) if draft_path_str else None
+        self._emit_status(
+            "Loaded imported draft into Playbook Editor — save to publish & archive source.",
+            4000,
+        )
+        return True
+
     def _setup_shortcuts(self) -> None:
         focus_search = QShortcut(QKeySequence("Ctrl+K"), self)
         focus_search.activated.connect(self.focus_search)
@@ -533,6 +704,9 @@ class PlaybooksWorkspaceWidget(QWidget):
 
         edit_pb_sc = QShortcut(QKeySequence("Ctrl+E"), self)
         edit_pb_sc.activated.connect(lambda: self.open_edit_playbook_editor())
+
+        import_sc = QShortcut(QKeySequence("Ctrl+Shift+I"), self)
+        import_sc.activated.connect(lambda: self.open_import_drafts_dialog())
 
         esc_sc = QShortcut(QKeySequence("Escape"), self.search_input)
         esc_sc.activated.connect(self.handle_escape)
@@ -705,6 +879,7 @@ class PlaybooksWorkspaceWidget(QWidget):
         """Switch right stack to index 1 initialized for creating a new playbook."""
         if not self.confirm_leave_editor():
             return False
+        self._pending_import_draft_path = None
         filters = self.filter_sidebar.current_filters()
         target_domain = domain or (str(filters["domain"]) if filters.get("domain") else "01_Identity_AD_Entra")
         target_subcat = (
@@ -755,6 +930,7 @@ class PlaybooksWorkspaceWidget(QWidget):
             )
             return False
 
+        self._pending_import_draft_path = None
         self._last_selected_id = target_id
         self.editor.load_draft(draft)
         self.right_stack.setCurrentIndex(1)
@@ -767,6 +943,7 @@ class PlaybooksWorkspaceWidget(QWidget):
             return True
         if not self.confirm_leave_editor():
             return False
+        self._pending_import_draft_path = None
         self.editor.cancel_active_ai()
         self.right_stack.setCurrentIndex(0)
         self._emit_status("Closed playbook editor.", 2000)
@@ -835,6 +1012,15 @@ class PlaybooksWorkspaceWidget(QWidget):
 
         self.editor.mark_saved()
         self.right_stack.setCurrentIndex(0)
+        if self._pending_import_draft_path is not None:
+            pending_src = self._pending_import_draft_path
+            self._pending_import_draft_path = None
+            if pending_src.is_file():
+                try:
+                    discard_draft(pending_src)
+                except OSError:
+                    pass
+            self.refresh_draft_inbox()
         self._refresh_after_playbook_mutation(pb.id)
         badge = "override" if is_override else save_target
         recip_note = f" + {len(recip_updated)} reciprocal link(s)" if recip_updated else ""
@@ -1028,6 +1214,48 @@ class PlaybooksWorkspaceWidget(QWidget):
     def _on_viewer_select_scripts_batch(self, relative_paths: list[str]) -> None:
         if self.event_bus is not None:
             self.event_bus.select_scripts_batch_requested.emit(relative_paths)
+
+    def _current_playbook_override_pair(self) -> tuple[Path, Path, str] | None:
+        rec = self.viewer.current_record
+        if not isinstance(rec, dict):
+            return None
+        rel_path = str(rec.get("path", "") or "").strip()
+        if rel_path.startswith("playbooks/"):
+            rel_path = rel_path.removeprefix("playbooks/")
+        elif rel_path.startswith("user_playbooks/"):
+            rel_path = rel_path.removeprefix("user_playbooks/")
+        if not rel_path:
+            return None
+        bundled_path, override_path = resolve_override_baseline_pair(
+            rel_path,
+            "playbook",
+            self.root_dir,
+            self.user_playbooks_dir.parent,
+        )
+        if bundled_path is not None and override_path is not None:
+            return bundled_path, override_path, rel_path
+        return None
+
+    def open_diff_vs_bundled(self, *, exec_dialog: bool = True) -> SplitDiffDialog | None:
+        """Open side-by-side SplitDiffDialog comparing active user_playbooks override to bundled."""
+        pair = self._current_playbook_override_pair()
+        if pair is None:
+            return None
+        bundled_path, override_path, rel_path = pair
+        left_text = bundled_path.read_text(encoding="utf-8", errors="replace")
+        right_text = override_path.read_text(encoding="utf-8", errors="replace")
+        dlg = SplitDiffDialog(
+            left_text=left_text,
+            right_text=right_text,
+            left_label=f"Bundled: playbooks/{rel_path}",
+            right_label=f"Override: user_playbooks/{rel_path}",
+            window_title=f"Diff vs Bundled — {rel_path}",
+            parent=self,
+        )
+        self.last_diff_dialog = dlg
+        if exec_dialog:
+            dlg.exec()
+        return dlg
 
     def trigger_copy_readonly_bundle(self) -> bool:
         """Trigger copying the active playbook's linked read-only RMM script bundle."""
@@ -1237,9 +1465,23 @@ class PlaybooksWorkspaceWidget(QWidget):
             self._pending_auto_reindex = False
             QTimer.singleShot(0, lambda: self.start_reindex(auto_triggered=follow_up_auto))
 
-    def open_resources_dialog(self) -> None:
-        dlg = ResourcesDialog(self.root_dir, parent=self)
-        dlg.exec()
+    def open_resources_dialog(self) -> ResourcesDialog:
+        if self._resources_window is None:
+            self._resources_window = ResourcesDialog(self.root_dir, parent=None)
+        else:
+            try:
+                self._resources_window.refresh_from_store()
+            except RuntimeError:
+                self._resources_window = ResourcesDialog(self.root_dir, parent=None)
+        win = self._resources_window
+        win.setWindowState(
+            (win.windowState() & ~Qt.WindowState.WindowMinimized)
+            | Qt.WindowState.WindowActive
+        )
+        win.show()
+        win.raise_()
+        win.activateWindow()
+        return win
 
     def show_validation_dialog(self) -> None:
         if self._last_report is None:
@@ -1258,8 +1500,25 @@ class PlaybooksWorkspaceWidget(QWidget):
             self._reindex_debounce_timer.stop()
         if hasattr(self, "watcher"):
             self.watcher.blockSignals(True)
+            dirs = self.watcher.directories()
+            if dirs:
+                self.watcher.removePaths(dirs)
+        if hasattr(self, "_draft_debounce_timer"):
+            self._draft_debounce_timer.stop()
+        if hasattr(self, "draft_watcher"):
+            self.draft_watcher.blockSignals(True)
+            draft_dirs = self.draft_watcher.directories()
+            if draft_dirs:
+                self.draft_watcher.removePaths(draft_dirs)
         if hasattr(self, "editor"):
             self.editor.shutdown_ai_worker()
+        if self._resources_window is not None:
+            try:
+                self._resources_window.close()
+                self._resources_window.deleteLater()
+            except RuntimeError:
+                pass
+            self._resources_window = None
         if self._worker is not None and self._worker.isRunning():
             self._worker.wait(5000)
 

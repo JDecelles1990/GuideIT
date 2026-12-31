@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QMenu,
     QPlainTextEdit,
+    QTextEdit,
     QWidget,
 )
 
@@ -29,7 +30,16 @@ from guideit_master.services.ollama_service import (
     get_actions_for_scope,
     normalize_qt_text,
 )
+from guideit_master.ui.explain_context_helper import (
+    append_explain_action_to_menu,
+    disable_standalone_explain_slot,
+    get_explain_binding,
+)
 from guideit_master.ui.ollama_preview_dialog import OllamaPreviewDialog
+from guideit_master.ui.widgets.neon_fx_widgets import (
+    create_glass_context_menu,
+    wrap_standard_context_menu,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -155,6 +165,9 @@ class OllamaContextMenuController(QObject):
         event_bus: AppEventBus | None = None,
         dialog_parent: QWidget | None = None,
         dialog_factory: Callable[..., Any] | None = None,
+        copy_scrubbed_callback: Callable[[str], Any] | None = None,
+        extract_entities_callback: Callable[[str], Any] | None = None,
+        tts_menu_builder: Callable[[QMenu, QWidget | None, str], None] | None = None,
         parent: QObject | None = None,
     ) -> None:
         super().__init__(parent)
@@ -162,6 +175,9 @@ class OllamaContextMenuController(QObject):
         self.event_bus = event_bus
         self._dialog_parent = dialog_parent
         self._dialog_factory = dialog_factory or OllamaPreviewDialog
+        self._copy_scrubbed_callback = copy_scrubbed_callback
+        self._extract_entities_callback = extract_entities_callback
+        self._tts_menu_builder = tts_menu_builder
 
         self._playbook_viewer: QWidget | None = None
         self._raw_console: QPlainTextEdit | None = None
@@ -210,6 +226,9 @@ class OllamaContextMenuController(QObject):
         for editor in container.findChildren(QPlainTextEdit):
             self._hook_widget(editor, SCOPE_PLAYBOOK_DOC)
 
+        for browser in container.findChildren(QTextEdit):
+            self._hook_widget(browser, SCOPE_PLAYBOOK_DOC)
+
         for label in container.findChildren(QLabel):
             flags = label.textInteractionFlags()
             if bool(flags & Qt.TextInteractionFlag.TextSelectableByMouse):
@@ -228,6 +247,7 @@ class OllamaContextMenuController(QObject):
     def _hook_widget(self, widget: QWidget, pane_scope: str) -> None:
         if widget is None or bool(widget.property(_HOOKED_PROP)):
             return
+        disable_standalone_explain_slot(widget)
         widget.setProperty(_HOOKED_PROP, True)
         widget.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         widget.customContextMenuRequested.connect(
@@ -250,7 +270,7 @@ class OllamaContextMenuController(QObject):
         source_widget: QWidget | None = None,
     ) -> str:
         """Extract normalized highlighted text from source_widget or active pane children."""
-        if isinstance(source_widget, QPlainTextEdit):
+        if isinstance(source_widget, (QPlainTextEdit, QTextEdit)):
             return normalize_qt_text(source_widget.textCursor().selectedText())
         if isinstance(source_widget, QLabel):
             return normalize_qt_text(source_widget.selectedText())
@@ -269,6 +289,10 @@ class OllamaContextMenuController(QObject):
             if container is not None:
                 for editor in container.findChildren(QPlainTextEdit):
                     sel = editor.textCursor().selectedText()
+                    if sel and sel.strip():
+                        return normalize_qt_text(sel)
+                for browser in container.findChildren(QTextEdit):
+                    sel = browser.textCursor().selectedText()
                     if sel and sel.strip():
                         return normalize_qt_text(sel)
                 for label in container.findChildren(QLabel):
@@ -351,10 +375,10 @@ class OllamaContextMenuController(QObject):
         pane_scope: str,
         source_widget: QWidget | None,
     ) -> QMenu:
-        if isinstance(source_widget, QPlainTextEdit):
-            menu = source_widget.createStandardContextMenu()
+        if isinstance(source_widget, (QPlainTextEdit, QTextEdit)):
+            menu = wrap_standard_context_menu(source_widget)
         elif isinstance(source_widget, QLabel):
-            menu = QMenu(source_widget)
+            menu = create_glass_context_menu(source_widget)
             copy_action = menu.addAction("&Copy\tCtrl+C")
             copy_action.setEnabled(source_widget.hasSelectedText())
             copy_action.triggered.connect(
@@ -371,7 +395,7 @@ class OllamaContextMenuController(QObject):
             )
         else:
             parent_widget = source_widget or self._dialog_parent
-            menu = QMenu(parent_widget)
+            menu = create_glass_context_menu(parent_widget)
             sel = self.get_selected_text(pane_scope, source_widget)
             if sel:
                 copy_action = menu.addAction("&Copy\tCtrl+C")
@@ -382,25 +406,69 @@ class OllamaContextMenuController(QObject):
                         else None
                     )
                 )
-        menu.setStyleSheet(_CONTEXT_MENU_QSS)
         return menu
 
     def build_context_menu(
         self,
         pane_scope: str,
         source_widget: QWidget | None = None,
+        *,
+        local_pos: QPoint | None = None,
     ) -> QMenu:
-        """Build the context menu extending standard actions with context-aware Ollama items."""
+        """Build the context menu extending standard actions with Explain and Ollama items."""
         menu = self._build_base_menu(pane_scope, source_widget)
         pane_name = _PANE_DISPLAY_NAMES.get(pane_scope, pane_scope)
         selected_text = self.get_selected_text(pane_scope, source_widget)
+        doc_text = self.get_document_text(pane_scope)
 
-        if menu.actions():
+        explain_binding = get_explain_binding(source_widget)
+        if explain_binding is None and pane_scope == SCOPE_PLAYBOOK_DOC:
+            explain_binding = get_explain_binding(self._playbook_viewer)
+        if explain_binding is not None:
+            explain_target = source_widget if source_widget is not None else self._playbook_viewer
+            if explain_target is not None:
+                append_explain_action_to_menu(
+                    menu,
+                    explain_target,
+                    explain_binding.source_pane,
+                    explain_binding.on_explain_requested,
+                    local_pos=local_pos,
+                    fallback_full_text=doc_text,
+                )
+
+        if pane_scope == SCOPE_CONSOLE_DOC and self._copy_scrubbed_callback is not None:
+            if menu.actions() and not menu.actions()[-1].isSeparator():
+                menu.addSeparator()
+            scrub_payload = selected_text if selected_text.strip() else doc_text
+            scrub_action = menu.addAction("🛡️ Copy Scrubbed")
+            scrub_action.setData("copy_scrubbed_pii")
+            scrub_action.setEnabled(bool(scrub_payload.strip()))
+            scrub_action.triggered.connect(
+                lambda _checked=False, txt=scrub_payload: self._copy_scrubbed_callback(txt)
+            )
+
+        if (
+            pane_scope in (SCOPE_CONSOLE_DOC, SCOPE_PLAYBOOK_DOC)
+            and self._extract_entities_callback is not None
+        ):
+            if menu.actions() and not menu.actions()[-1].isSeparator():
+                menu.addSeparator()
+            src_key = "raw_console" if pane_scope == SCOPE_CONSOLE_DOC else "playbook"
+            extract_action = menu.addAction("🔍 Extract Entities…")
+            extract_action.setData("extract_entities")
+            extract_action.setEnabled(bool(doc_text.strip()))
+            extract_action.triggered.connect(
+                lambda _checked=False, src=src_key: self._extract_entities_callback(src)
+            )
+
+        if pane_scope == SCOPE_PLAYBOOK_DOC and self._tts_menu_builder is not None:
+            self._tts_menu_builder(menu, source_widget, selected_text)
+
+        if menu.actions() and not menu.actions()[-1].isSeparator():
             menu.addSeparator()
 
         ollama_menu = menu.addMenu("✨ Local Ollama")
         ollama_menu.setObjectName("OllamaContextMenu")
-        ollama_menu.setStyleSheet(_CONTEXT_MENU_QSS)
 
         if selected_text.strip():
             for spec in get_actions_for_scope(SCOPE_SELECTION):
@@ -412,7 +480,6 @@ class OllamaContextMenuController(QObject):
                     )
                 )
         else:
-            doc_text = self.get_document_text(pane_scope)
             has_doc = bool(doc_text.strip())
             for spec in get_actions_for_scope(pane_scope):
                 action = ollama_menu.addAction(spec.label)
@@ -445,7 +512,7 @@ class OllamaContextMenuController(QObject):
         source_widget: QWidget,
         local_pos: QPoint,
     ) -> None:
-        menu = self.build_context_menu(pane_scope, source_widget)
+        menu = self.build_context_menu(pane_scope, source_widget, local_pos=local_pos)
         try:
             menu.exec(source_widget.mapToGlobal(local_pos))
         finally:

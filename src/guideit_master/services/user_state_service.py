@@ -16,11 +16,17 @@ logger = logging.getLogger(__name__)
 MAX_RECENT_ITEMS = 8
 STATE_SCHEMA_VERSION = 1
 VALID_FX_MODES: tuple[str, ...] = ("full", "subtle", "off")
+VALID_SPELLCHECK_MODES: tuple[str, ...] = ("bilingual", "en", "fr")
 
 
 def _normalize_fx_mode(mode: Any) -> str:
     val = str(mode or "").strip().lower()
     return val if val in VALID_FX_MODES else "full"
+
+
+def _normalize_spellcheck_mode(mode: Any) -> str:
+    val = str(mode or "").strip().lower()
+    return val if val in VALID_SPELLCHECK_MODES else "bilingual"
 
 
 @dataclass
@@ -32,6 +38,13 @@ class UserState:
     favorite_scripts: list[str] = field(default_factory=list)
     recent_scripts: list[str] = field(default_factory=list)
     fx_mode: str = "full"
+    scrub_pii_reports: bool = False
+    always_on_top: bool = False
+    spellcheck_enabled: bool = True
+    spellcheck_mode: str = "bilingual"
+    fx_glass_context_menu_enabled: bool = True
+    fx_backdrop_ripple_enabled: bool = True
+    tts_speed_multiplier: float = 1.0
 
 
 def _normalize_playbook_id(playbook_id: str) -> str:
@@ -126,6 +139,17 @@ class UserStateService:
                 limit=self.max_recents,
             ),
             fx_mode=_normalize_fx_mode(raw_data.get("fx_mode")),
+            scrub_pii_reports=bool(raw_data.get("scrub_pii_reports", False)),
+            always_on_top=bool(raw_data.get("always_on_top", False)),
+            spellcheck_enabled=bool(raw_data.get("spellcheck_enabled", True)),
+            spellcheck_mode=_normalize_spellcheck_mode(raw_data.get("spellcheck_mode")),
+            fx_glass_context_menu_enabled=bool(
+                raw_data.get("fx_glass_context_menu_enabled", True)
+            ),
+            fx_backdrop_ripple_enabled=bool(
+                raw_data.get("fx_backdrop_ripple_enabled", True)
+            ),
+            tts_speed_multiplier=float(raw_data.get("tts_speed_multiplier", 1.0) or 1.0),
         )
         return self._state
 
@@ -140,6 +164,13 @@ class UserStateService:
             "favorite_scripts": list(self._state.favorite_scripts),
             "recent_scripts": list(self._state.recent_scripts),
             "fx_mode": _normalize_fx_mode(self._state.fx_mode),
+            "scrub_pii_reports": bool(self._state.scrub_pii_reports),
+            "always_on_top": bool(self._state.always_on_top),
+            "spellcheck_enabled": bool(self._state.spellcheck_enabled),
+            "spellcheck_mode": _normalize_spellcheck_mode(self._state.spellcheck_mode),
+            "fx_glass_context_menu_enabled": bool(self._state.fx_glass_context_menu_enabled),
+            "fx_backdrop_ripple_enabled": bool(self._state.fx_backdrop_ripple_enabled),
+            "tts_speed_multiplier": float(self._state.tts_speed_multiplier),
         }
         try:
             with tmp_path.open("w", encoding="utf-8") as fh:
@@ -173,6 +204,79 @@ class UserStateService:
 
     def get_fx_mode(self) -> str:
         return _normalize_fx_mode(self._state.fx_mode)
+
+    def get_scrub_pii_reports(self) -> bool:
+        return bool(self._state.scrub_pii_reports)
+
+    def set_scrub_pii_reports(self, enabled: bool) -> bool:
+        normalized = bool(enabled)
+        if self._state.scrub_pii_reports != normalized or not self.state_path.is_file():
+            self._state.scrub_pii_reports = normalized
+            self.save()
+        return normalized
+
+    def get_always_on_top(self) -> bool:
+        return bool(self._state.always_on_top)
+
+    def set_always_on_top(self, enabled: bool) -> bool:
+        normalized = bool(enabled)
+        if self._state.always_on_top != normalized or not self.state_path.is_file():
+            self._state.always_on_top = normalized
+            self.save()
+        return normalized
+
+    def get_spellcheck_enabled(self) -> bool:
+        return bool(self._state.spellcheck_enabled)
+
+    def set_spellcheck_enabled(self, enabled: bool) -> bool:
+        normalized = bool(enabled)
+        if self._state.spellcheck_enabled != normalized or not self.state_path.is_file():
+            self._state.spellcheck_enabled = normalized
+            self.save()
+        return normalized
+
+    def get_spellcheck_mode(self) -> str:
+        return _normalize_spellcheck_mode(self._state.spellcheck_mode)
+
+    def set_spellcheck_mode(self, mode: str) -> str:
+        normalized = _normalize_spellcheck_mode(mode)
+        if self._state.spellcheck_mode != normalized or not self.state_path.is_file():
+            self._state.spellcheck_mode = normalized
+            self.save()
+        return normalized
+
+    def get_fx_glass_context_menu_enabled(self) -> bool:
+        return bool(self._state.fx_glass_context_menu_enabled)
+
+    def set_fx_glass_context_menu_enabled(self, enabled: bool) -> bool:
+        normalized = bool(enabled)
+        if self._state.fx_glass_context_menu_enabled != normalized or not self.state_path.is_file():
+            self._state.fx_glass_context_menu_enabled = normalized
+            self.save()
+        return normalized
+
+    def get_fx_backdrop_ripple_enabled(self) -> bool:
+        return bool(self._state.fx_backdrop_ripple_enabled)
+
+    def set_fx_backdrop_ripple_enabled(self, enabled: bool) -> bool:
+        normalized = bool(enabled)
+        if self._state.fx_backdrop_ripple_enabled != normalized or not self.state_path.is_file():
+            self._state.fx_backdrop_ripple_enabled = normalized
+            self.save()
+        return normalized
+
+    def get_tts_speed_multiplier(self) -> float:
+        try:
+            return float(self._state.tts_speed_multiplier)
+        except (TypeError, ValueError):
+            return 1.0
+
+    def set_tts_speed_multiplier(self, multiplier: float) -> float:
+        normalized = float(multiplier)
+        if self._state.tts_speed_multiplier != normalized or not self.state_path.is_file():
+            self._state.tts_speed_multiplier = normalized
+            self.save()
+        return normalized
 
     def set_fx_mode(self, mode: str) -> str:
         normalized = _normalize_fx_mode(mode)

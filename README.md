@@ -92,8 +92,9 @@ Drop custom `.PSSTORE_META`-compliant `.ps1` scripts into:
 
 Custom scripts placed directly in `user_scripts/` default to the `Custom` category (unless `"category"` is specified in `.PSSTORE_META`), and scripts placed in matching `NN_Category/Verb-Noun.ps1` paths cleanly override bundled scripts without touching read-only `_MEIPASS` bundle files.
 
-### Playbook Editor & Optional Local Ollama AI
+### Playbook Editor, Drafts Inbox (`bridge/drafts/`) & Optional Local Ollama AI
 - Open the right-pane **Playbook Editor** via `Ctrl+N` (**New Playbook**) or `Ctrl+E` (**Edit Playbook**). New playbooks and overrides save atomically to `data/user_playbooks/` (or `%LOCALAPPDATA%\GuideIT_Master\user_playbooks\` when frozen) and update `guideit.db` FTS5 immediately.
+- Press `Ctrl+Shift+I` (or click **`📥 Drafts (0)` / `📥 Import Drafts (N)`** in the Playbooks header bar) to review external `.md` playbook drafts dropped into the decoupled writable `bridge/drafts/` inbox. Every draft must pass strict schema, section, `linked_scripts`, and multi-tenant PII validation before atomic promotion into `user_playbooks/<domain_id>/`, with source drafts archived non-destructively into `bridge/drafts/processed/` and `bridge/taxonomy_export.json` refreshed automatically.
 - When local Ollama is running (`http://127.0.0.1:11434`, model `qwen3.5:4b`), the editor enables non-destructive **per-section `✨ Enhance`**, **`✨ Suggest Tags & Links`** (with opt-in **Queue reciprocal link on Save**), **`🌐 Generate EN/FR`**, and **`📋 Draft from Notes`** — applying edits via `QTextCursor` edit blocks so `Ctrl+Z` reverses them in one step. When Ollama is offline, only AI buttons are disabled and manual editing stays 100% functional.
 - Optional environment overrides:
   - `GUIDEIT_OLLAMA_URL` (default `http://127.0.0.1:11434`)
@@ -167,26 +168,30 @@ Standard text-editing shortcuts (`Ctrl+C`, `Ctrl+V`, `Ctrl+X`, `Ctrl+A`, `Ctrl+Z
 | :--- | :--- | :--- | :--- |
 | `Ctrl+B` | In-App | **Toggle Active Sidebar** (`_toggle_active_sidebar`) | Collapses or expands the active workspace's left filter/category sidebar (exits Split View to Scripts if pressed in Split mode). |
 | `Ctrl+O` | In-App | **Open Scripts Folder** (`open_scripts_folder`) | Opens `powershell_scripts/` in development, or writable `%LOCALAPPDATA%\GuideIT_Master\user_scripts\` when running as a frozen `.exe`. |
-| `Ctrl+F` | In-App | **Focus Script Search Box** (`_focus_search_input`) | Expands the sidebar if collapsed, switches out of Playbooks-only mode if needed, focuses the script search input, and selects existing query text. |
+| `Ctrl+F` | In-App | **Context-Aware Find** (`_handle_ctrl_f`) | Opens and focuses `PlaybookViewer`'s in-pane `PaneFindBar` in Playbooks mode (`Alt+1`) or Split View (`Alt+3`) when focus is inside the Playbooks pane (pre-filling any selected text); expands the Scripts sidebar and focuses the Script Search Box in Scripts mode (`Alt+2`) or when focus is outside Playbooks in Split View. |
+| `Ctrl+Shift+F` | In-App | **In-Pane Regex Find & Extract** (`open_active_pane_find`) | Opens the collapsible `PaneFindBar` in the focused/active pane (`PlaybookViewer`, **Raw Console**, **Script Source**, **Script Editor**, or **Drafts Inbox** dialog) with `Aa`/`W`/`.∗` toggles, non-destructive `ExtraSelection` highlights, and **Extract** (`Copy Matching Lines`, `w/ Line #`, `Invert`). |
 | `F5` | In-App | **Sync Scripts & Re-Index Playbooks** (`_sync_all_libraries`) | Rescans `powershell_scripts/` into `powershell_store.db` AND validates & rebuilds `guideit.db` in the background. |
-| `Esc` | In-App | **Stop / Clear Active Search** (`_handle_escape`) | Context-aware: stops the active script if currently running; otherwise clears the Playbooks search bar (in Playbooks mode) or the Scripts search filter. |
+| `Esc` | In-App | **Dismiss Overlay / Stop / Clear Search** (`_handle_escape`) | Context-aware priority: dismisses Explain bubble, closes an open in-pane `PaneFindBar` first (without clearing sidebar filters or stopping a running script), stops an active script, closes Omnibox, cancels Playbook Editor, or clears the active search filter. |
 | `Ctrl+Shift+A` | In-App | **Check Visible Scripts** (`_shortcut_check_all_visible`) | Checks all scripts currently shown in the Script Catalog table for batch copy or execution. |
 | `Ctrl+Shift+O` | In-App | **Check Read-Only Scripts** (`_shortcut_check_read_only_visible`) | Checks all visible `read_only` scripts in the Script Catalog table while leaving remediation scripts unchecked. |
 | `Ctrl+Shift+D` | In-App | **Clear Checked Scripts** (`_shortcut_clear_checked`) | Unchecks all selected scripts across all categories. |
+| `Ctrl+Alt+Shift+D` | In-App | **Split-View Diff vs Bundled** (`open_active_split_diff`) | Opens side-by-side `SplitDiffDialog` comparing the active `user_scripts/` or `user_playbooks/` override against the bundled baseline (with intra-line highlights, hunk jumps, synchronized scrolling, and unified diff copy). Also available via `⇄ Diff vs Existing` inside Drafts Import. |
 
 ### GuideIT Playbooks & External Tools
 | Shortcut | Scope | Action / Function | Behavior & Notes |
 | :--- | :--- | :--- | :--- |
 | `Ctrl+K` | In-App | **Focus Playbook Search** (`_focus_playbook_search`) | Switches to Playbooks mode (`Alt+1`) if needed, focuses the EN/FR playbook search bar, and selects existing text. |
 | `Ctrl+Shift+K` | In-App | **Focus Unified Omnibox Search** (`_focus_unified_search`) | Focuses the global header Unified Omnibox to search both GuideIT playbooks and PowerShellStore scripts simultaneously. |
-| `Ctrl+T` | In-App | **Useful Websites & External Tools** (`open_resources_dialog`) | Opens the searchable `ResourcesDialog` directory of curated MSP & Data Center websites (`taxonomy/resources.json`). |
+| `Ctrl+T` | In-App | **Useful Websites & External Tools** (`open_resources_dialog`) | Opens or focuses the single-instance modeless `ResourcesDialog` window with bundled `taxonomy/resources.json` entries plus writable `user_resources.json` custom links, custom categories, pins, personal notes, `{query}` clipboard lookup, Compact/Detailed toggle, usage sorting, and JSON backup/restore. |
 | `Ctrl+R` | In-App | **Reset Playbook Search & Filters** (`reset_all`) | Clears the playbook search query, resets Tier/Subjects/OS/Environment/Risk filters, and clears viewer navigation history. |
 | `Alt+Left` | In-App | **Back to Previous Playbook** (`navigate_back`) | Steps back through visited playbooks after clicking related `[id-NNN]` pills or inline `guideit://` links. |
 | `Ctrl+Shift+B` | In-App | **Copy Linked Read-Only Bundle** (`_shortcut_copy_linked_readonly_bundle`) | Context-aware in Playbooks (`Alt+1`) and Split View (`Alt+3`): bundles 2+ linked `read_only` scripts on the active playbook into one RMM-ready PowerShell 5.1 `& { ... }` clipboard bundle while strictly excluding remediation scripts. |
 | `Ctrl+D` | In-App | **Pin / Unpin Favorite** (`_shortcut_toggle_pin_favorite`) | Context-aware: pins or unpins the active playbook (`Playbooks` / `Split View`) or selected script (`Scripts` / focused right pane) in persistent `user_state.json` Favorites. |
 | `Ctrl+N` | In-App | **New Playbook** (`open_new_playbook_editor`) | Switches to Playbooks mode if needed and opens `PlaybookEditorForm` on right-pane stack index `1` for creating a new playbook in `user_playbooks/`. |
 | `Ctrl+E` | In-App | **Edit Selected Playbook** (`open_edit_playbook_editor`) | Opens the currently selected playbook inside `PlaybookEditorForm` (creates a user overlay override when editing a bundled playbook in frozen or default mode). |
+| `Ctrl+Shift+I` | In-App | **Import Pending Playbook Drafts** (`_shortcut_import_drafts` / `open_import_drafts_dialog`) | Switches to Playbooks mode if needed and opens the 2-pane `ImportPlaybookDraftsDialog` inbox for reviewing, strictly validating, and promoting `.md` drafts from `bridge/drafts/`. |
 | `Ctrl+Shift+S` | Editor (`PlaybookEditorForm`) | **Save Playbook** (`trigger_save`) | Editor-scoped (`WidgetWithChildrenShortcut`): validates schema, PII, and cross-links, writes atomically to `user_playbooks/` (or repo `playbooks/` in dev), upserts into FTS5, and refreshes UI without overriding global `Ctrl+S` (Save Report). |
+| `Shift+F7` | Editor (`PlaybookEditorForm` / Drafts) | **Bilingual EN/FR Synonyms Popup** (`trigger_synonyms_popup`) | Opens a non-focus-stealing offline EN/FR synonyms popup at the cursor (`All`/`EN`/`FR` filter pills, `↑`/`↓` navigate, `Enter`/`Tab` single-undo replace, `Esc` dismiss). |
 
 ### Script Actions & Parameters
 | Shortcut | Scope | Action / Function | Behavior & Notes |
@@ -204,8 +209,10 @@ Standard text-editing shortcuts (`Ctrl+C`, `Ctrl+V`, `Ctrl+X`, `Ctrl+A`, `Ctrl+Z
 | `Ctrl+2` | In-App | **Raw Console Tab** (`_switch_console_tab(1)`) | Switches the right workstation pane to **Raw Console**. |
 | `Ctrl+3` | In-App | **Script Source Tab** (`_switch_console_tab(2)`) | Switches the right workstation pane to read-only **Script Source**. |
 | `Ctrl+4` | In-App | **Run History Tab** (`_switch_console_tab(3)`) | Switches the right workstation pane to **Run History**. |
-| `Ctrl+Shift+T` | In-App | **Copy Ticket Report** (`_shortcut_copy_report`) | Copies Rich-Text HTML + Markdown audit evidence for the active (or reloaded history) run to the Windows Clipboard. |
-| `Ctrl+S` | In-App | **Save Report...** (`_shortcut_save_report`) | Opens the Save dialog to export a self-contained `.html` execution report to disk. |
+| `Ctrl+Shift+T` | In-App | **Copy Ticket Report** (`_shortcut_copy_report`) | Copies Rich-Text HTML + Markdown audit evidence for the active (or reloaded history) run to the Windows Clipboard. Honors the **`🛡️ Scrub PII`** toggle when enabled. |
+| `Ctrl+S` | In-App | **Save Report...** (`_shortcut_save_report`) | Opens the Save dialog to export a self-contained `.html` execution report to disk. Honors the **`🛡️ Scrub PII`** toggle when enabled. |
+| `Ctrl+Alt+P` | In-App | **Copy PII-Scrubbed Output** (`copy_scrubbed_active_output`) | Copies PII-scrubbed selection or full active **Raw Console** / playbook text to clipboard without modifying the live console buffer. |
+| `Ctrl+Alt+Q` | In-App | **Smart Entity Extractor** (`open_entity_extractor`) | Opens the Smart Entity Extractor modal to extract UPNs, IPs, GUIDs, Event IDs, error codes, URLs, and hostnames with 1-click Copy, **⚡ Param**, and **📖 Playbooks** routing. |
 | `Ctrl+L` | In-App | **Clear Raw Console** (`_shortcut_clear_console`) | Clears all text in the **Raw Console** tab. |
 
 ### Window & Application
@@ -214,6 +221,7 @@ Standard text-editing shortcuts (`Ctrl+C`, `Ctrl+V`, `Ctrl+X`, `Ctrl+A`, `Ctrl+Z
 | `Ctrl+=` / `Ctrl++` | In-App | **Increase Window Opacity** (`_adjust_opacity(+5)`) | Raises `UnifiedShellWindow` opacity by `+5%` (clamped at `100%`). |
 | `Ctrl+-` | In-App | **Decrease Window Opacity** (`_adjust_opacity(-5)`) | Lowers `UnifiedShellWindow` opacity by `-5%` (clamped at `60%`). |
 | `Ctrl+0` | In-App | **Reset Window Opacity** (`_reset_opacity`) | Restores `UnifiedShellWindow` opacity immediately to `100%`. |
+| `Alt+T` | In-App | **Toggle Always-on-Top Pin** (`toggle_always_on_top`) | Toggles `Qt.WindowType.WindowStaysOnTopHint` via the `📌` header pin beside the opacity slider, highlights neon-cyan when pinned, preserves geometry/opacity/mode, and persists `always_on_top` in `user_state.json`. |
 | `Ctrl+Q` | In-App | **Quit GuideIT Master** (`quit_application`) | Unregisters `Win+F8`, hides the tray icon, and exits completely (bypasses minimize-to-tray). |
 
 ---
