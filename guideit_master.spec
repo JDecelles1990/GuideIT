@@ -43,8 +43,23 @@ for _src_file, _dst_dir in BUNDLED_DICTIONARY_FILES:
             f"Required bundled dictionary asset missing: {SPEC_ROOT / _src_file}"
         )
 
+def _expand_bundled_dir(src_rel: str, dst_rel: str) -> list[tuple[str, str]]:
+    """Expand bundled directories into PyInstaller datas, excluding README screenshots."""
+    if src_rel != "docs":
+        return [(str(SPEC_ROOT / src_rel), dst_rel)]
+    entries: list[tuple[str, str]] = []
+    for item in sorted((SPEC_ROOT / "docs").iterdir()):
+        if item.name == "screenshots":
+            continue
+        if item.is_file():
+            entries.append((str(item), dst_rel))
+        elif item.is_dir():
+            entries.append((str(item), f"{dst_rel}/{item.name}"))
+    return entries
+
+
 datas = [
-    *[(str(SPEC_ROOT / src_rel), dst_rel) for src_rel, dst_rel in BUNDLED_DATA_DIRS],
+    *[entry for src_rel, dst_rel in BUNDLED_DATA_DIRS for entry in _expand_bundled_dir(src_rel, dst_rel)],
     *[(str(SPEC_ROOT / src_file), dst_dir) for src_file, dst_dir in BUNDLED_DICTIONARY_FILES],
     *collect_data_files("spellchecker"),
 ]

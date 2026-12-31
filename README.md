@@ -2,11 +2,9 @@
 
 A unified, offline-capable **Python 3.11+ / PySide6 / SQLite** Windows desktop workstation combining **PowerShellStore** (production Windows PowerShell 5.1 diagnostic & remediation workstation) and **GuideIT** (L1–L3 bilingual EN/FR troubleshooting playbook library).
 
-<p align="center">
-  <img src="docs/screenshots/hero.png" alt="GuideIT Master Split View — Bilingual playbook paired with live PowerShell script workstation" width="100%" />
-  <br />
-  <sub><b>Split View (<code>Alt+3</code>)</b> — Bilingual playbook on the left paired with its linked PowerShell diagnostic runner and synthetic demo evidence on the right.</sub>
-</p>
+![GuideIT Master Split View — Teams and VoIP troubleshooting playbook paired with Test Network Quality & Jitter script runner](docs/screenshots/hero.png)
+
+*Split View (`Alt+3`): bilingual troubleshooting playbook (`[net-003]`) on the left paired with its linked PowerShell diagnostic runner and synthetic demo evidence on the right.*
 
 > **Build Status:** **Phase 4 Complete** — Unified root project scaffolding, PyInstaller-ready `paths.py` with writable `user_scripts/` overlay support, `AppEventBus`, `UnifiedShellWindow` (Playbooks | Scripts | Split View, Unified Omnibox `Ctrl+Shift+K`, tray, global `Win+F8` hotkey, opacity slider, and cyber-aurora frosted-glass UI), the **PowerShellStore** Windows PowerShell 5.1 workstation, the **GuideIT** bilingual (EN/FR) troubleshooting library, bidirectional `linked_scripts` / `psstore://` / `📘 Used in Playbooks` cross-linking, `guideit_master.spec`, and cross-PowerShell `build.ps1` (`-VerifyOnly` / `-Package`) are implemented and verified.
 
@@ -31,36 +29,10 @@ A unified, offline-capable **Python 3.11+ / PySide6 / SQLite** Windows desktop w
 
 ## 📸 Screenshots
 
-<table>
-  <tr>
-    <td width="50%" valign="top" align="center">
-      <img src="docs/screenshots/playbooks.png" alt="GuideIT Playbooks Mode with domain filter, Quick Access favorites, and linked scripts" width="100%" />
-      <br />
-      <b>Playbooks Mode (<code>Alt+1</code>)</b><br />
-      <sub>Domain &amp; tier facets, pinned Quick Access pills, bilingual metadata, and linked PowerShell cards.</sub>
-    </td>
-    <td width="50%" valign="top" align="center">
-      <img src="docs/screenshots/scripts_workstation.png" alt="PowerShellStore Script Workstation showing typed parameters, Used in Playbooks pills, and structured results" width="100%" />
-      <br />
-      <b>Scripts Workstation (<code>Alt+2</code>)</b><br />
-      <sub>Dynamic parameter forms, reverse <code>Used in Playbooks</code> links, and sanitized demo evidence.</sub>
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" valign="top" align="center">
-      <img src="docs/screenshots/unified_search.png" alt="Unified EN/FR Omnibox searching playbooks and boosted PowerShell scripts" width="100%" />
-      <br />
-      <b>Unified Omnibox (<code>Ctrl+Shift+K</code>)</b><br />
-      <sub>Bilingual EN/FR FTS5 search with taxonomy expansion across playbooks and linked scripts.</sub>
-    </td>
-    <td width="50%" valign="top" align="center">
-      <img src="docs/screenshots/resources_dialog.png" alt="Searchable Useful Websites and External Tools directory" width="100%" />
-      <br />
-      <b>External Tools Directory (<code>Ctrl+T</code>)</b><br />
-      <sub>Searchable catalog of curated MSP &amp; Data Center lookup tools with one-click copy/open.</sub>
-    </td>
-  </tr>
-</table>
+| | |
+| :---: | :---: |
+| ![GuideIT Playbooks Mode — 3-pane library with domain and tier filters, Quick Access favorites, and linked scripts](docs/screenshots/playbooks.png)<br>**Playbooks Mode (`Alt+1`)**<br>*3-pane L1–L3 library (94 playbooks) with domain/tier filters, Quick Access favorites, clickable error codes, and linked PowerShell cards.* | ![PowerShellStore Script Workstation — 54-script catalog with typed parameters, Used in Playbooks pills, and structured results](docs/screenshots/scripts_workstation.png)<br>**Scripts Workstation (`Alt+2`)**<br>*54-script PowerShell 5.1 catalog with batch checkboxes, typed parameters, reverse `Used in Playbooks` links, and structured evidence.* |
+| ![Unified Omnibox — Bilingual French query expanding across playbooks and linked PowerShell scripts](docs/screenshots/unified_search.png)<br>**Unified Omnibox (`Ctrl+Shift+K`)**<br>*Accent-insensitive EN/FR search (`compte verrouille`) with tag expansion returning matching playbooks and boosted PowerShell scripts.* | ![Useful Websites and External Tools Directory — Searchable catalog of 52 curated MSP and Data Center tools](docs/screenshots/resources_dialog.png)<br>**External Tools Directory (`Ctrl+T`)**<br>*Searchable EN/FR catalog of 52 curated MSP & Data Center tools (MXToolbox, Google Admin Toolbox, RCA) with 1-click Copy URL & Open.* |
 
 ---
 
